@@ -21,7 +21,7 @@
 ```
 src/
   main.ts            ← 入口 + 编排：注册命令/面板/Ribbon；bindCurrentFile / startRecording /
-                       stopRecording / transcribe / organize / writeToNote；PanelHost 实现
+                       stopRecording / transcribe / organize / writeToNote / clearPanel；PanelHost 实现
   types.ts           ← 跨模块接口契约（Binding / Session / Provider / Recorder / Settings），改动需同步各方
   settings.ts        ← 设置页：讯飞 appId/apiKey/apiSecret/timeout/poll、LLM baseUrl/key/model
   session.ts         ← data.json 读写：mergeSettings 两层深合并、loadPersistedData、createEmptySession、describeState
@@ -30,7 +30,7 @@ src/
   providers/
     xunfei.ts        ← 讯飞录音文件转写（HMAC-SHA1 签名 + upload/getResult 轮询），HttpAdapter 可注入
   panel/
-    MeetingPanel.ts  ← ItemView：绑定/录音/转写/整理/预览/写入，ConfirmModal 二次确认
+    MeetingPanel.ts  ← ItemView：绑定/录音/转写/整理/预览/写入/清零，ConfirmModal 二次确认（写入与清零共用）
   llm/
     client.ts        ← NewAPI 兼容口（POST {baseUrl}/chat/completions，Bearer；返回 content＋truncated 标记）
     prompts.ts       ← PromptSpec 路由表（meeting / research）：systemRules 类型专属规则；V13 起无兜底章节

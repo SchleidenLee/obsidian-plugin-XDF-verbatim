@@ -174,6 +174,23 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 		this.notify();
 	}
 
+	/** 清零面板：解除绑定并丢弃当前会话；不删录音文件，不动笔记内容 */
+	async clearPanel(): Promise<void> {
+		const state = this.session?.state;
+		const busy =
+			state === "uploading" || state === "transcribing" || state === "organizing" || state === "writing";
+		if (busy || this.recorder?.isActive()) {
+			new Notice("任务进行中，无法清零。");
+			return;
+		}
+		this.binding = null;
+		this.session = null;
+		this.progress = "";
+		await this.saveSession();
+		this.notify();
+		new Notice("面板已清零，录音文件与笔记内容未受影响。");
+	}
+
 	// ── 录音 ───────────────────────────────────────────────
 
 	async startRecording(): Promise<void> {

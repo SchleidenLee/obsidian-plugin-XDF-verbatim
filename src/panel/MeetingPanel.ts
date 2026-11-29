@@ -21,6 +21,8 @@ export interface PanelHost {
 	organize(): Promise<void>;
 	writeToNote(): Promise<void>;
 	saveSession(): Promise<void>;
+	/** 清零面板：解除绑定并丢弃当前会话；不删录音文件、不动笔记内容 */
+	clearPanel(): Promise<void>;
 	subscribe(cb: () => void): () => void;
 }
 
@@ -102,6 +104,7 @@ export class MeetingPanel extends ItemView {
 		this.renderTranscribe(root);
 		this.renderOrganize(root);
 		this.renderWrite(root);
+		this.renderClear(root);
 	}
 
 	private createSection(root: HTMLElement, title: string): HTMLElement {
@@ -249,6 +252,37 @@ export class MeetingPanel extends ItemView {
 		writeButton.addEventListener("click", () => this.confirmWrite());
 	}
 
+	private renderClear(root: HTMLElement): void {
+		const section = this.createSection(root, "清零");
+		const clearButton = section.createEl("button", {
+			text: "清零面板",
+			cls: "xdf-verbatim-btn mod-warning",
+		});
+		clearButton.disabled = this.isBusy() || this.isEmptyPanel();
+		clearButton.addEventListener("click", () => this.confirmClear());
+		section.createEl("p", {
+			text: "解除绑定并清空转写稿、整理稿；不删除录音文件，不改动笔记。",
+			cls: "xdf-verbatim-hint",
+		});
+	}
+
+	/** 录音 / 上传 / 转写 / 整理 / 写入进行中 */
+	private isBusy(): boolean {
+		if (this.recordState !== "idle") return true;
+		const state = this.host.session?.state;
+		return (
+			state === "uploading" ||
+			state === "transcribing" ||
+			state === "organizing" ||
+			state === "writing"
+		);
+	}
+
+	/** 面板已空：无绑定且无会话，没什么可清 */
+	private isEmptyPanel(): boolean {
+		return this.host.binding === null && this.host.session === null;
+	}
+
 	private renderStatus(section: HTMLElement): void {
 		const status = section.createDiv({ cls: "xdf-verbatim-status" });
 		const session = this.host.session;
@@ -354,10 +388,43 @@ export class MeetingPanel extends ItemView {
 
 	private confirmWrite(): void {
 		const fileName = this.host.binding ? this.host.binding.targetFile.basename : "当前笔记";
-		const modal = new ConfirmModal(this.app, fileName, () => {
-			void this.host.writeToNote().catch(() => undefined);
-		});
+		const modal = new ConfirmModal(
+			this.app,
+			"确认写入笔记",
+			`将用整理稿替换 ${fileName} 的正文，frontmatter 保留`,
+			() => {
+				void this.host.writeToNote().catch(() => undefined);
+			},
+		);
 		modal.open();
+	}
+
+	private confirmClear(): void {
+		const modal = new ConfirmModal(
+			this.app,
+			"确认清零面板",
+			"将解除绑定并清空转写稿与整理稿；录音文件与笔记内容不受影响。",
+			() => {
+				void this.clearPanel();
+			},
+		);
+		modal.open();
+	}
+
+	private async clearPanel(): Promise<void> {
+		// 取消挂起的防抖保存，避免清零后旧编辑又被写回
+		if (this.saveHandle !== null) {
+			window.clearTimeout(this.saveHandle);
+			this.saveHandle = null;
+		}
+		try {
+			await this.host.clearPanel();
+		} catch {
+			// 失败提示由 host 统一处理
+		} finally {
+			this.resetTimer();
+			this.render();
+		}
 	}
 
 	private elapsedMs(): number {
@@ -393,20 +460,20 @@ function folderName(path: string): string {
 }
 
 class ConfirmModal extends Modal {
-	private readonly fileName: string;
+	private readonly title: string;
+	private readonly message: string;
 	private readonly onConfirm: () => void;
 
-	constructor(app: App, fileName: string, onConfirm: () => void) {
+	constructor(app: App, title: string, message: string, onConfirm: () => void) {
 		super(app);
-		this.fileName = fileName;
+		this.title = title;
+		this.message = message;
 		this.onConfirm = onConfirm;
 	}
 
 	onOpen(): void {
-		this.contentEl.createEl("h3", { text: "确认写入笔记" });
-		this.contentEl.createEl("p", {
-			text: `将用整理稿替换 ${this.fileName} 的正文，frontmatter 保留`,
-		});
+		this.contentEl.createEl("h3", { text: this.title });
+		this.contentEl.createEl("p", { text: this.message });
 		const row = this.contentEl.createDiv({
 			cls: "xdf-verbatim-btn-row xdf-verbatim-confirm-actions",
 		});
