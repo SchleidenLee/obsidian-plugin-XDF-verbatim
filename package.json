@@ -1,6 +1,6 @@
 {
   "name": "xdf-verbatim",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "XDF 例会流水线：录音 → 转写 → 整理 → 写回。",
   "main": "main.js",
   "scripts": {
