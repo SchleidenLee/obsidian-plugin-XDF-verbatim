@@ -15,6 +15,7 @@ import {
 	insertPlayerAtBodyTop,
 	splitFrontmatter,
 	uniquePath,
+	writeTextFile,
 } from "./util/vault";
 import {
 	buildSessionFileNamePlan,
@@ -126,16 +127,9 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 			const dir = slash === -1 ? "" : session.audioPath.slice(0, slash);
 			const transcriptName = buildTranscriptBaseName(audioStem);
 			const path = dir ? `${dir}/${transcriptName}.md` : `${transcriptName}.md`;
-			const content = `${transcript.replace(/\s+$/, "")}\n`;
-
-			const existing = this.app.vault.getAbstractFileByPath(path);
-			if (existing instanceof TFile) {
-				if ((await this.app.vault.read(existing)) !== content) {
-					await this.app.vault.modify(existing, content);
-				}
-				return;
-			}
-			await this.app.vault.create(path, content);
+			const written = await writeTextFile(this.app, path, `${transcript.replace(/\s+$/, "")}\n`);
+			// md 新建/更新后确保正文链接存在（幂等；未绑定则跳过）
+			if (written) await this.ensureLocalTranscriptLink(session);
 		} catch (error) {
 			// 落盘失败不阻断 data.json 保存与主流程
 			console.error("XDF Verbatim: 落盘本地转写稿失败", error);
@@ -401,7 +395,6 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 			session.state = "transcribed";
 			session.error = null;
 			await this.saveSession();
-			await this.ensureLocalTranscriptLink(session);
 			this.notify();
 			new Notice("转写完成。");
 		} catch (error) {
@@ -496,9 +489,13 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 					? plan.transcriptBaseName
 					: buildTranscriptBaseName(audioStem);
 			const rawPath = await uniquePath(this.app, binding.attachmentDir, transcriptBase, "json");
-			await this.app.vault.create(rawPath, JSON.stringify(transcript.raw, null, 2));
+			await writeTextFile(this.app, rawPath, JSON.stringify(transcript.raw, null, 2));
 			const mdPath = await uniquePath(this.app, binding.attachmentDir, transcriptBase, "md");
-			await this.app.vault.create(mdPath, renderTranscriptMarkdown(detail.title, transcript.segments));
+			await writeTextFile(
+				this.app,
+				mdPath,
+				renderTranscriptMarkdown(detail.title, transcript.segments),
+			);
 			const mdFileName = lastPathSegment(mdPath);
 
 			this.session = createEmptySession(audioPath, hash, "tingji", fileId);

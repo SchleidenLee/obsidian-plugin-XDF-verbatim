@@ -1,5 +1,5 @@
-import { TFolder, normalizePath } from "obsidian";
-import type { App, TFile } from "obsidian";
+import { TFile, TFolder, normalizePath } from "obsidian";
+import type { App } from "obsidian";
 
 /** 首页中的会议文件区块标题（二级标题，emoji 固定） */
 const MEETING_SECTION_HEADING = "## 📂 本次会议文件";
@@ -67,6 +67,21 @@ export function splitFrontmatter(content: string): { frontmatter: string; body: 
 	const match = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(content);
 	if (!match) return { frontmatter: "", body: content };
 	return { frontmatter: match[0], body: content.slice(match[0].length) };
+}
+
+/**
+ * 写文本文件：存在则内容不同才覆盖，不存在则创建；返回是否发生写入。
+ * 听记导入（新建）与本地转写稿同步（覆盖）共用，避免两套落盘写法。
+ */
+export async function writeTextFile(app: App, path: string, content: string): Promise<boolean> {
+	const existing = app.vault.getAbstractFileByPath(path);
+	if (existing instanceof TFile) {
+		if ((await app.vault.read(existing)) === content) return false;
+		await app.vault.modify(existing, content);
+		return true;
+	}
+	await app.vault.create(path, content);
+	return true;
 }
 
 /**
