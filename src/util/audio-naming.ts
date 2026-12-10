@@ -7,6 +7,7 @@
  * 本模块不依赖 Obsidian，便于用纯逻辑测试覆盖命名与保护判断。
  */
 import { buildAudioBaseName } from "./format.ts";
+import type { SessionSource } from "../types.ts";
 
 /** 转义正则特殊字符，用于把 displayName 拼进动态正则 */
 export function escapeRegExp(text: string): string {
@@ -129,13 +130,28 @@ export interface NamingFileInfo {
 	mtime: number;
 }
 
-export interface SessionFileCandidate {
-	/** 音频基础名（不含扩展名） */
-	audioBaseName: string;
-	/** 实际音频扩展名；仅有逐字稿、音频缺失时为空字符串 */
-	audioExtension: string;
-	/** 逐字稿 md 的 basename（不含扩展名）；缺失为 null（降级为仅音频） */
-	transcriptBaseName: string | null;
+/** 可接受的音频来源格式：后缀 + 对应会话来源（参数化，不写死在扫描主流程） */
+export interface SessionAudioFormat {
+	extension: string;
+	source: SessionSource;
+}
+
+/** 当前两源默认格式：本地录音 webm、听记 mp3；后续新增来源只加一项 */
+export const SESSION_AUDIO_FORMATS: readonly SessionAudioFormat[] = [
+	{ extension: "webm", source: "local" },
+	{ extension: "mp3", source: "tingji" },
+];
+
+const DEFAULT_TRANSCRIPT_ONLY_SOURCE: SessionSource = "tingji";
+const DEFAULT_TRANSCRIPT_ONLY_EXTENSION = "mp3";
+
+export interface SessionFilePair {
+	source: SessionSource;
+	/** 目录内音频完整路径；音频缺失（仅回稿）时为同前缀兜底路径 */
+	audioPath: string;
+	/** 目录内逐字稿完整路径；缺失为 null（降级为仅音频） */
+	transcriptPath: string | null;
+	hasAudio: boolean;
 	/** 音频文件的修改时间（选最新录音的依据；逐字稿只做配对） */
 	mtime: number;
 }
@@ -143,23 +159,36 @@ export interface SessionFileCandidate {
 export interface FindSessionFileOptions {
 	/** 音频缺失时允许仅凭逐字稿返回候选（听记 mp3 被删仍可回稿） */
 	allowTranscriptOnly?: boolean;
+	/** 仅回稿时的来源与兜底音频后缀 */
+	transcriptOnlySource?: SessionSource;
+	transcriptOnlyExtension?: string;
 }
 
 /**
- * 两源统一的重绑找回：在该目录文件中找属于 displayName 的最新「音频+逐字稿」对。
- * 输入按可接受音频后缀集合参数化（本地录音 webm / 听记 mp3 等）。
+ * 两源统一的重绑找回：在目录文件中找属于 displayName 的最新「音频+逐字稿」对。
+ * 输入参数：目录 + 页面名 + 可接受音频格式集合（后缀→来源）。
  * - 逐字稿缺失时降级为仅音频（兼容历史无落盘文件的旧数据）
  * - 逐字稿只认统一命名（`yyyy-MM-dd {displayName}[ N] 逐字稿`），旧 hash 名与相近前缀忽略
+ * - 音频缺失时可仅回稿，返回同前缀兜底路径并标记 hasAudio=false
  */
 export function findLatestSessionFilePair(
+	attachmentDir: string,
 	files: readonly NamingFileInfo[],
 	displayName: string,
-	audioExtensions: readonly string[] = ["webm", "mp3"],
+	formats: readonly SessionAudioFormat[] = SESSION_AUDIO_FORMATS,
 	options: FindSessionFileOptions = {},
-): SessionFileCandidate | null {
-	const allowed = new Set(
-		audioExtensions.map((ext) => ext.replace(/^\.+/, "").trim().toLowerCase()).filter(Boolean),
-	);
+): SessionFilePair | null {
+	const dir = normalizeVaultPath(attachmentDir);
+	const joinPath = (basename: string, extension: string): string => {
+		const name = extension ? `${basename}.${extension}` : basename;
+		return dir ? `${dir}/${name}` : name;
+	};
+
+	const sourceByExtension = new Map<string, SessionSource>();
+	for (const format of formats) {
+		const extension = format.extension.replace(/^\.+/, "").trim().toLowerCase();
+		if (extension) sourceByExtension.set(extension, format.source);
+	}
 
 	// 先按音频基础名索引最新的逐字稿 md
 	const transcripts = new Map<string, NamingFileInfo>();
@@ -171,31 +200,39 @@ export function findLatestSessionFilePair(
 		if (!existing || file.mtime > existing.mtime) transcripts.set(audioBaseName, file);
 	}
 
-	let latest: SessionFileCandidate | null = null;
+	let latest: SessionFilePair | null = null;
 	for (const file of files) {
 		const extension = file.extension.toLowerCase();
-		if (!allowed.has(extension)) continue;
+		const source = sourceByExtension.get(extension);
+		if (!source) continue;
 		if (!isOwnedAudioBasename(file.basename, displayName)) continue;
 
 		const transcript = transcripts.get(file.basename);
 		if (latest && file.mtime <= latest.mtime) continue;
 
 		latest = {
-			audioBaseName: file.basename,
-			audioExtension: extension,
-			transcriptBaseName: transcript ? transcript.basename : null,
+			source,
+			audioPath: joinPath(file.basename, extension),
+			transcriptPath: transcript ? joinPath(transcript.basename, "md") : null,
+			hasAudio: true,
 			mtime: file.mtime,
 		};
 	}
 
-	// 音频缺失（如听记 mp3 被删）：允许仅凭最新逐字稿回稿，audioExtension 置空
+	// 音频缺失（如听记 mp3 被删）：允许仅凭最新逐字稿回稿
 	if (!latest && options.allowTranscriptOnly) {
+		const source = options.transcriptOnlySource ?? DEFAULT_TRANSCRIPT_ONLY_SOURCE;
+		const extension = (options.transcriptOnlyExtension ?? DEFAULT_TRANSCRIPT_ONLY_EXTENSION)
+			.replace(/^\.+/, "")
+			.trim()
+			.toLowerCase();
 		for (const [audioBaseName, transcript] of transcripts) {
 			if (latest && transcript.mtime <= latest.mtime) continue;
 			latest = {
-				audioBaseName,
-				audioExtension: "",
-				transcriptBaseName: transcript.basename,
+				source,
+				audioPath: joinPath(audioBaseName, extension),
+				transcriptPath: joinPath(transcript.basename, "md"),
+				hasAudio: false,
 				mtime: transcript.mtime,
 			};
 		}

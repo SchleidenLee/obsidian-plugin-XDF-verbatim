@@ -21,6 +21,7 @@ import {
 	buildTranscriptBaseName,
 	findLatestSessionFilePair,
 	isOwnedAudioPath,
+	SESSION_AUDIO_FORMATS,
 } from "./util/audio-naming";
 import { isImportBusy, isTingjiSessionInFolder } from "./util/session-guard";
 import {
@@ -534,7 +535,7 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 		extension: string,
 		buffer: ArrayBuffer,
 	): Promise<string> {
-		const path = await uniquePath(this.app, binding.attachmentDir, baseName, extension || "mp3");
+		const path = await uniquePath(this.app, binding.attachmentDir, baseName, extension);
 		await this.app.vault.createBinary(path, buffer);
 		return path;
 	}
@@ -669,45 +670,37 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 
 			const files = folder.children.filter((child): child is TFile => child instanceof TFile);
 
-			// 两源同一参数化函数：输入目录文件 + 页面名 + 可接受音频后缀集合
+			// 两源同一参数化函数：输入目录 + 页面名 + 可接受音频格式（后缀→来源）
 			const candidate = findLatestSessionFilePair(
+				binding.attachmentDir,
 				files.map((file) => ({
 					basename: file.basename,
 					extension: file.extension,
 					mtime: file.stat.mtime,
 				})),
 				displayName,
-				["webm", "mp3"],
+				SESSION_AUDIO_FORMATS,
 				{ allowTranscriptOnly: true },
 			);
 			if (!candidate) return null;
 
-			// 音频缺失时仅回稿：audioExtension 为空，按同前缀 mp3 记路径（面板可直接整理）
-			const hasAudio = candidate.audioExtension !== "";
-			const audioPath = hasAudio
-				? `${binding.attachmentDir}/${candidate.audioBaseName}.${candidate.audioExtension}`
-				: `${binding.attachmentDir}/${candidate.audioBaseName}.mp3`;
 			let hash = "";
-			if (hasAudio) {
-				const audioFile = this.app.vault.getAbstractFileByPath(audioPath);
+			if (candidate.hasAudio) {
+				const audioFile = this.app.vault.getAbstractFileByPath(candidate.audioPath);
 				if (!(audioFile instanceof TFile)) return null;
 				hash = await sha256Hex(await this.app.vault.readBinary(audioFile));
 			}
 
 			let transcript = "";
-			if (candidate.transcriptBaseName) {
-				const mdFile = this.app.vault.getAbstractFileByPath(
-					`${binding.attachmentDir}/${candidate.transcriptBaseName}.md`,
-				);
+			if (candidate.transcriptPath) {
+				const mdFile = this.app.vault.getAbstractFileByPath(candidate.transcriptPath);
 				if (mdFile instanceof TFile) {
 					transcript = extractTranscriptText(await this.app.vault.read(mdFile));
 				}
 			}
-			if (!hasAudio && !transcript) return null;
+			if (!candidate.hasAudio && !transcript) return null;
 
-			// 仅回稿按听记处理，避免再次触发本地稿同步覆盖已有 md
-			const source = !hasAudio || candidate.audioExtension === "mp3" ? "tingji" : "local";
-			this.session = createEmptySession(audioPath, hash, source, null);
+			this.session = createEmptySession(candidate.audioPath, hash, candidate.source, null);
 			if (transcript) {
 				this.session.transcript = transcript;
 				this.session.state = "transcribed";
@@ -715,16 +708,19 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 			await this.persistSession();
 
 			// 有逐字稿时幂等补齐正文播放器与链接；旧数据无稿保持原行为
-			if (transcript && candidate.transcriptBaseName) {
+			if (transcript && candidate.transcriptPath) {
 				try {
-					if (hasAudio) await this.insertPlayer(binding, lastPathSegment(audioPath));
-					await this.insertTranscriptLink(binding, `${candidate.transcriptBaseName}.md`);
+					if (candidate.hasAudio) {
+						await this.insertPlayer(binding, lastPathSegment(candidate.audioPath));
+					}
+					await this.insertTranscriptLink(binding, lastPathSegment(candidate.transcriptPath));
 				} catch (error) {
 					console.error("XDF Verbatim: 补齐转写稿引用失败", error);
 				}
 			}
 
-			return hasAudio ? lastPathSegment(audioPath) : `${candidate.transcriptBaseName}.md`;
+			if (candidate.hasAudio) return lastPathSegment(candidate.audioPath);
+			return candidate.transcriptPath ? lastPathSegment(candidate.transcriptPath) : null;
 		} catch (error) {
 			console.error("XDF Verbatim: 找回已录音频失败", error);
 			return null;
