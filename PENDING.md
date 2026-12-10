@@ -14,6 +14,24 @@
 
 ## 🟡 已定待做
 
+### V16. 接入东方听记：从听记拉取录音与发言人转写稿（2026-12-11 老师拍板方案 A）
+
+- [ ] **背景**：老师改在「东方听记」App 手动录音（云端自动转写、可区分发言人），本插件改为从听记拉取，不再承担录音/讯飞转写该来源的部分。科大讯飞链路保留不动，两条来源并存。技能包（只读 CLI，v1.0.3）已放 `references/xdf-tingji-skill/`，接口与签名算法以此为准。
+- [ ] **用户流程**：
+  1. 老师在东方听记手动录音，云端自动转写（含发言人分离）
+  2. 插件从听记拉音频文件，沿用现有绑定 + 播放器 + 首页链接逻辑放置
+  3. 拉取发言人转写原文，落盘到该例会文件夹 `attachment/` 内，与录音文件同放
+  4. 整理不变：现有 `buildOrganizeMessages` + LLM 模板链路直接消费该转写稿
+- [ ] **选择音频 = 方案 A（老师拍板）**：面板提供听记列表选择 UI，调 `POST /audio/my-list`（`dataScope=mine`，默认最近 7 天），渲染 `title / createTime / durationText / audioProcessStatusText`，老师手动点选一条 → 记 `fileId`。标题一律取 `title`，不得用 `aiAudioTitle` 顶替。不做自动匹配（听记 title 与例会命名无契约，同日多会撞车且会静默绑错）。
+- [ ] **鉴权**：复用技能包内置通道凭证（appId=`note_tingji` + appSecret，HMAC-SHA1 网关加签，见 `references/xdf-tingji-skill/src/gateway-sign.js`）；用户侧只需老师在听记 Web「设置 → 连接 AI 工具」申请一次 Token 填进设置页，替代讯飞三 key 的填写负担。
+- [ ] **状态轮询**：`audioProcessStatus`（0 录音中 / 1 转写中 / 2 成功 / 3 失败）非 2 时面板显示"转写中"，支持手动刷新或轮询，2 之后才允许拉原文。
+- [ ] **拉取接口**：音频 `GET /audio/download/audio`（返回预签名 URL 再落盘）；转写原文 `POST /audio/transcription`（JSON，发言人结构待实测）或 `POST /audio/download/transcript --format markdown`（二进制）。两者均需 L2+ 权限。
+- [ ] **持久化口径（2026-12-11 老师拍板，统一落盘）**：听记来源与讯飞本地录音来源的转写稿一律落盘该例会文件夹 `attachment/`，与录音文件同放。原约定「不在 vault 生成中间文件、转写稿只存 data.json」废止，ARCHITECTURE 需同步改写；本地链路落盘时机/文件名随实施定。
+- [ ] **前置实测**：需老师提供一个听记 Token，实测 `/audio/transcription` 返回的发言人 segment 结构，才能定落盘格式（是否带说话人/时间戳、md 还是 json）。
+- [ ] **涉及文件**：`src/main.ts`、`src/panel/MeetingPanel.ts`、`src/settings.ts`（听记 Token）、`src/types.ts`；听记客户端做成**插件内独立模块 `src/tingji/`**（2026-12-11 老师拍板：零 Obsidian 依赖、整目录可拷贝复用，后续课堂反馈插件直接取用），对齐 `xunfei.ts` 的 HttpAdapter 注入模式；签名逻辑移植自技能包 `src/gateway-sign.js`。
+- [ ] **实测进展（2026-12-11）**：老师已提供 Token，经技能包 CLI 验证网关加签与鉴权有效（prod 环境）；但账号下暂无任何听记记录（老师尚未在 App 录过音），`/audio/transcription` 发言人结构实测需等老师录一条转写完成后补做。落盘格式先按「转写 JSON 原样留存 + 尽力渲染发言人 Markdown」实现，实测后定稿。
+- [ ] **验收**：面板列表可见最近听记 → 选中 → 转写中提示 → 转写完成后音频与转写稿落盘 attachment/、播放器与首页链接写入 → 整理走现有链路产出正常；讯飞本地录音链路回归不受影响。
+
 ### V11. 关闭再打开面板，恢复原工作状态且录音不中断
 
 - [ ] **目标**：关闭面板只关闭操作窗口，不停止或暂停正在进行的录音；重新打开后接着原工作状态使用。
@@ -118,6 +136,13 @@
 - [ ] 面板内 MediaRecorder 录音：开始 / 暂停 / 继续 / 停止，产出 webm 能被讯飞正常转写
 - [ ] 面板渲染与交互：绑定 → 录音 → 转写 → 整理 → 预览 → 确认写入全流程
 - [ ] 录音文件在 Obsidian 内嵌播放器中可播放（`![[xxx.webm]]`）
+
+### 统一 AI 配置接入（2026-12-01 老师拍板，跨线总案见根 PROGRESS §五.6）
+
+- [ ] **LLM 凭证优先读 base 全局默认**：`settings.llm` 的 baseUrl / apiKey 改为「共享优先」——先读 `00.SYSTEM/xdf_base/config/ai-default.js`（JSON，base 侧交付该功能后生效），读不到 / 解析失败 → 回退自身设置页配置；设置页加一行状态提示（当前生效：全局默认 / 自有配置）。讯飞 AK/SK 不在范围内、维持现状（§五.6 明确排除）。
+- [ ] **「检测模型」按钮**：模型名旁加「检测」，用 baseUrl + apiKey 拉一次 `/models`（平移 base modelDiscoveryService 的做法），结果下拉选择，替代手填。
+- 验收：base 正常时整理走全局默认凭证成功；禁用 base 后回退自有配置、整理不中断。
+- 💬 回复：
 
 ---
 
