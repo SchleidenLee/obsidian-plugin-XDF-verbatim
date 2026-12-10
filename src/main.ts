@@ -16,9 +16,24 @@ import {
 	splitFrontmatter,
 	uniquePath,
 } from "./util/vault";
-import { isOwnedAudioBasename, isOwnedAudioPath } from "./util/audio-naming";
+import {
+	buildSessionFileNamePlan,
+	buildTranscriptBaseName,
+	findLatestSessionFiles,
+	isOwnedAudioBasename,
+	isOwnedAudioPath,
+	isOwnedMp3Path,
+} from "./util/audio-naming";
+import type { SessionFileCandidate } from "./util/audio-naming";
 import { isImportBusy, isTingjiSessionInFolder } from "./util/session-guard";
-import { buildAudioBaseName, sanitizeFileName } from "./util/format";
+import {
+	extractTranscriptText,
+	insertTranscriptLinkBelowPlayer,
+	PLAYER_LINE_RE,
+	resolveTranscriptLinkLine,
+	stripLeadingPlayerAndLinks,
+} from "./util/note-body";
+import { buildAudioBaseName } from "./util/format";
 import { sha256Hex } from "./util/crypto";
 import { AudioProcessStatus, renderTranscriptMarkdown, TingjiError } from "./tingji";
 import type { TingjiListItem } from "./tingji";
@@ -401,10 +416,30 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 
 			// 先落盘音频与两份转写稿，再建会话；中途失败不覆盖旧会话
 			await ensureFolder(this.app, binding.attachmentDir);
-			const audioPath = await this.saveTingjiAudio(binding, downloadInfo.fileName, fileId, buffer);
+			const displayName = PROMPT_SPECS[binding.docType]?.displayName ?? "";
+			if (!displayName) throw new Error(`未知文档类型：${binding.docType}`);
+
+			// 统一命名：与本地录音同约定，日期取导入当天（本地日期）；后缀取服务端实际值
+			const plan = buildSessionFileNamePlan(
+				new Date(),
+				displayName,
+				"tingji",
+				extensionOf(downloadInfo.fileName),
+			);
+			const audioPath = await this.saveTingjiAudio(
+				binding,
+				plan.audioBaseName,
+				plan.audioExtension,
+				buffer,
+			);
 			const audioFileName = lastPathSegment(audioPath);
 
-			const transcriptBase = sanitizeFileName(`${fileId}-transcript`) || `${fileId}-transcript`;
+			// 逐字稿沿用音频基础名（含重名序号），保证重绑时能按同前缀配对
+			const audioStem = audioFileName.replace(/\.[^.]+$/, "");
+			const transcriptBase =
+				audioStem === plan.audioBaseName && plan.transcriptBaseName
+					? plan.transcriptBaseName
+					: buildTranscriptBaseName(audioStem);
 			const rawPath = await uniquePath(this.app, binding.attachmentDir, transcriptBase, "json");
 			await this.app.vault.create(rawPath, JSON.stringify(transcript.raw, null, 2));
 			const mdPath = await uniquePath(this.app, binding.attachmentDir, transcriptBase, "md");
@@ -421,6 +456,7 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 
 			try {
 				await this.insertPlayer(binding, audioFileName);
+				await this.insertTranscriptLink(binding, mdFileName);
 				await this.appendHomeLink(binding, audioFileName, "🎧 会议录音");
 				await this.appendHomeLink(binding, mdFileName, "📝 转写稿");
 			} catch (error) {
@@ -437,20 +473,14 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 		}
 	}
 
-	/** 按服务端给出的文件名落盘 mp3（重名自动加序号） */
+	/** 按统一命名落盘听记音频（重名自动加序号；后缀由命名计划给出） */
 	private async saveTingjiAudio(
 		binding: Binding,
-		fileName: string,
-		fileId: string,
+		baseName: string,
+		extension: string,
 		buffer: ArrayBuffer,
 	): Promise<string> {
-		const fallback = `${fileId}.mp3`;
-		const rawName = sanitizeFileName(fileName || fallback) || fallback;
-		const match = /\.([A-Za-z0-9]+)$/.exec(rawName);
-		const ext = match ? match[1] : "mp3";
-		const base =
-			sanitizeFileName(match ? rawName.slice(0, rawName.length - match[0].length) : rawName) || fileId;
-		const path = await uniquePath(this.app, binding.attachmentDir, base, ext);
+		const path = await uniquePath(this.app, binding.attachmentDir, baseName, extension || "mp3");
 		await this.app.vault.createBinary(path, buffer);
 		return path;
 	}
@@ -488,8 +518,8 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 
 			const content = await this.app.vault.read(target);
 			const { body } = splitFrontmatter(content);
-			// 主 Bug 修复：剥离正文首行的播放器，不要喂给 LLM
-			const bodyCleaned = stripLeadingPlayer(body);
+			// 剥离播放器与逐字稿链接行，不要喂给 LLM
+			const bodyCleaned = stripLeadingPlayerAndLinks(body);
 			const client = createLlmClient(this.settings.llm);
 			const result = await organizeTranscript(client, spec, session.transcript, bodyCleaned);
 			session.draft = result.draft;
@@ -537,13 +567,15 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 			const content = await this.app.vault.read(target);
 			const { frontmatter, body } = splitFrontmatter(content);
 
-			// 保留正文顶部已有的播放器；缺失时按当前音频路径重建
+			// 保留正文顶部已有的播放器与逐字稿链接；缺失时按当前音频路径重建播放器
 			const playerLine = resolvePlayerLine(body, session);
+			const transcriptLinkLine = resolveTranscriptLinkLine(body);
+			const preamble = [playerLine, transcriptLinkLine].filter(Boolean).join("\n\n");
 
 			// 防御性兜底：如果 draft 首行已经是播放器，不要再插第二次
 			const draftAlreadyHasPlayer = PLAYER_LINE_RE.test(draft.replace(/^(?:\r?\n)+/, "").split("\n", 1)[0].trim());
-			const newBody = playerLine && !draftAlreadyHasPlayer
-				? `${playerLine}\n\n${draft}\n`
+			const newBody = preamble && !draftAlreadyHasPlayer
+				? `${preamble}\n\n${draft}\n`
 				: `${draft}\n`;
 			await this.app.vault.modify(target, `${frontmatter}${newBody}`);
 
@@ -560,8 +592,9 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 	// ── 内部工具 ───────────────────────────────────────────
 
 	/**
-	 * 绑定页面后，按命名约定找回该页已录音频并重建会话；返回找回的文件名或 null。
+	 * 绑定页面后，按命名约定找回该页已录音频/听记逐字稿并重建会话；返回文件名或 null。
 	 * 目录不存在 / 无匹配候选 / 已有同目录同类型会话时均返回 null，不影响绑定主流程。
+	 * 听记（md+mp3）与本地录音（webm）并存时取较新的一组。
 	 */
 	private async restoreSessionFromBinding(binding: Binding, displayName: string): Promise<string | null> {
 		try {
@@ -580,24 +613,83 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 				return null;
 			}
 
+			const files = folder.children.filter((child): child is TFile => child instanceof TFile);
+
 			// 候选：基础名 `yyyy-MM-dd 类型.webm`；重名含空格数字（现行）与 ` (n)`（历史兼容）
-			const candidates = folder.children
-				.filter((child): child is TFile => child instanceof TFile)
+			const webmFile = files
 				.filter((file) => file.extension === "webm" && isOwnedAudioBasename(file.basename, displayName))
-				.sort((a, b) => b.stat.mtime - a.stat.mtime);
+				.sort((a, b) => b.stat.mtime - a.stat.mtime)[0] ?? null;
 
-			if (candidates.length === 0) return null;
+			// 听记候选：只认统一命名的逐字稿 md（旧 hash 名不匹配，不会误捡）
+			const tingjiCandidate = findLatestSessionFiles(
+				files.map((file) => ({
+					basename: file.basename,
+					extension: file.extension,
+					mtime: file.stat.mtime,
+				})),
+				displayName,
+				"tingji",
+			);
 
-			const file = candidates[0];
-			const buffer = await this.app.vault.readBinary(file);
+			if (tingjiCandidate && (!webmFile || tingjiCandidate.mtime >= webmFile.stat.mtime)) {
+				const restored = await this.restoreTingjiSession(binding, displayName, tingjiCandidate);
+				if (restored) return restored;
+			}
+
+			if (!webmFile) return null;
+
+			const buffer = await this.app.vault.readBinary(webmFile);
 			const hash = await sha256Hex(buffer);
-			this.session = createEmptySession(file.path, hash);
+			this.session = createEmptySession(webmFile.path, hash);
 			await this.saveSession();
-			return file.basename;
+			return webmFile.basename;
 		} catch (error) {
 			console.error("XDF Verbatim: 找回已录音频失败", error);
 			return null;
 		}
+	}
+
+	/**
+	 * 按命名找回听记：读逐字稿 md 回填 transcript，同前缀 mp3 存在则作为音频；
+	 * 缺 mp3 只回稿也可。返回找回的文件名或 null（md 缺失 / 空稿）。
+	 */
+	private async restoreTingjiSession(
+		binding: Binding,
+		displayName: string,
+		candidate: SessionFileCandidate,
+	): Promise<string | null> {
+		const transcriptBaseName = candidate.transcriptBaseName;
+		if (!transcriptBaseName) return null;
+
+		const mdFile = this.app.vault.getAbstractFileByPath(
+			`${binding.attachmentDir}/${transcriptBaseName}.md`,
+		);
+		if (!(mdFile instanceof TFile)) return null;
+
+		const transcript = extractTranscriptText(await this.app.vault.read(mdFile));
+		if (!transcript) return null;
+
+		const expectedAudioPath = `${binding.attachmentDir}/${candidate.audioBaseName}.mp3`;
+		const audioFile = this.app.vault.getAbstractFileByPath(expectedAudioPath);
+		const hasAudio =
+			audioFile instanceof TFile &&
+			isOwnedMp3Path(audioFile.path, binding.attachmentDir, displayName);
+		const hash = hasAudio ? await sha256Hex(await this.app.vault.readBinary(audioFile)) : "";
+
+		this.session = createEmptySession(expectedAudioPath, hash, "tingji", null);
+		this.session.transcript = transcript;
+		this.session.state = "transcribed";
+		await this.saveSession();
+
+		// 正文缺播放器 / 缺链接时幂等补齐
+		try {
+			if (hasAudio) await this.insertPlayer(binding, lastPathSegment(expectedAudioPath));
+			await this.insertTranscriptLink(binding, `${transcriptBaseName}.md`);
+		} catch (error) {
+			console.error("XDF Verbatim: 补齐听记引用失败", error);
+		}
+
+		return hasAudio ? lastPathSegment(expectedAudioPath) : mdFile.basename;
 	}
 
 	private async openPanel(): Promise<void> {
@@ -624,6 +716,19 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 		const { frontmatter, body } = splitFrontmatter(content);
 		const updatedBody = insertPlayerAtBodyTop(body, fileName);
 		// 已存在同一播放器时不重复写盘
+		if (updatedBody === body) return;
+		await this.app.vault.modify(target, `${frontmatter}${updatedBody}`);
+	}
+
+	/** 在绑定页面播放器下方写入指向本页逐字稿的链接（已存在则跳过） */
+	private async insertTranscriptLink(binding: Binding, fileName: string): Promise<void> {
+		const target = this.app.vault.getAbstractFileByPath(binding.targetFile.path);
+		if (!(target instanceof TFile)) {
+			throw new Error(`绑定页面不存在：${binding.targetFile.path}`);
+		}
+		const content = await this.app.vault.read(target);
+		const { frontmatter, body } = splitFrontmatter(content);
+		const updatedBody = insertTranscriptLinkBelowPlayer(body, fileName);
 		if (updatedBody === body) return;
 		await this.app.vault.modify(target, `${frontmatter}${updatedBody}`);
 	}
@@ -658,25 +763,9 @@ function resolvePlayerLine(body: string, session: Session): string {
 	return fileName ? `![[${fileName}]]` : "";
 }
 
-/** 匹配单行音频播放器嵌入：`![[xxx.webm|mp3|m4a]]` 或带别名 */
-const PLAYER_LINE_RE = /^!\[\[[^\]]+\.(?:webm|mp3|m4a)(?:\|[^\]]*)?\]\]$/i;
-
-/**
- * 从正文剥离掉首行的播放器嵌入（含其后的空白行）。
- * 用于 organzie() 把正文喂给 LLM 前先清掉播放器，避免 LLM 把播放器抄进 draft。
- */
-function stripLeadingPlayer(body: string): string {
-	const cleaned = body.replace(/^(?:\r?\n)+/, "");
-	const firstLineEnd = cleaned.indexOf("\n");
-	if (firstLineEnd === -1) {
-		// 只有一行且是播放器，直接清空
-		return PLAYER_LINE_RE.test(cleaned.trim()) ? "" : body;
-	}
-	const firstLine = cleaned.slice(0, firstLineEnd).trim();
-	if (!PLAYER_LINE_RE.test(firstLine)) return body;
-	// 去掉播放器行 + 紧随其后的空行
-	const rest = cleaned.slice(firstLineEnd + 1);
-	return rest.replace(/^(?:\r?\n)+/, "");
+function extensionOf(fileName: string): string | undefined {
+	const match = /\.([A-Za-z0-9]+)$/.exec(fileName ?? "");
+	return match ? match[1] : undefined;
 }
 
 function lastPathSegment(path: string): string {

@@ -6,6 +6,7 @@
  *
  * 本模块不依赖 Obsidian，便于用纯逻辑测试覆盖命名与保护判断。
  */
+import { buildAudioBaseName } from "./format.ts";
 
 /** 转义正则特殊字符，用于把 displayName 拼进动态正则 */
 export function escapeRegExp(text: string): string {
@@ -40,6 +41,156 @@ export function isOwnedAudioPath(audioPath: string, attachmentDir: string, displ
 	if (!/\.webm$/i.test(segment)) return false;
 
 	return isOwnedAudioBasename(segment.slice(0, -".webm".length), displayName);
+}
+
+// ── 按来源参数化的落盘命名 / 找回 ───────────────────────
+//
+// 与本地录音同一套约定（displayName = 绑定页名）：
+//   音频     `yyyy-MM-dd {displayName}.{音频后缀}`
+//   逐字稿   `yyyy-MM-dd {displayName} 逐字稿.md`（仅当前听记来源落盘）
+//   原始 JSON `yyyy-MM-dd {displayName} 逐字稿.json`
+// webm 判定（isOwnedAudioPath）保持原语义，不放宽到 mp3。
+// 命名与找回均按来源 + 后缀参数化，为 V17「讯飞转写稿落盘 + 两源找回合并」留接口；
+// 讯飞侧本轮不接线，行为零变化。
+
+/** 文件来源格式：webm=本地录音；tingji=听记（mp3 + 逐字稿） */
+export type SessionFileFormat = "webm" | "tingji";
+
+export interface SessionFileNamePlan {
+	/** 音频基础名（不含扩展名） */
+	audioBaseName: string;
+	/** 音频扩展名（听记取服务端实际后缀，默认 mp3） */
+	audioExtension: string;
+	/** 逐字稿/原始文件基础名；webm 来源本轮无逐字稿，为 null */
+	transcriptBaseName: string | null;
+}
+
+/**
+ * 按来源与后缀生成一组落盘文件名规划（不触盘）。
+ * 重名序号由 uniquePath 在写盘时追加；实际逐字稿基础名以落盘后的音频基础名为准。
+ */
+export function buildSessionFileNamePlan(
+	date: Date,
+	displayName: string,
+	format: SessionFileFormat,
+	audioExtension?: string,
+): SessionFileNamePlan {
+	const audioBaseName = buildAudioBaseName(date, displayName);
+	if (format === "tingji") {
+		return {
+			audioBaseName,
+			audioExtension: normalizeExtension(audioExtension, "mp3"),
+			transcriptBaseName: buildTranscriptBaseName(audioBaseName),
+		};
+	}
+	return {
+		audioBaseName,
+		audioExtension: normalizeExtension(audioExtension, "webm"),
+		transcriptBaseName: null,
+	};
+}
+
+/** 逐字稿基础名：音频基础名（含重名序号）+「 逐字稿」 */
+export function buildTranscriptBaseName(audioBaseName: string): string {
+	return `${audioBaseName} 逐字稿`;
+}
+
+/** 听记 mp3 路径识别；仅认 mp3，webm 仍只由 isOwnedAudioPath 判定 */
+export function isOwnedMp3Path(audioPath: string, attachmentDir: string, displayName: string): boolean {
+	const dir = normalizeVaultPath(attachmentDir);
+	const path = normalizeVaultPath(audioPath);
+	const prefix = dir ? `${dir}/` : "";
+	if (!prefix || !path.startsWith(prefix)) return false;
+
+	const segment = path.slice(prefix.length);
+	if (!segment || segment.includes("/")) return false;
+	if (!/\.mp3$/i.test(segment)) return false;
+
+	return isOwnedAudioBasename(segment.slice(0, -".mp3".length), displayName);
+}
+
+/**
+ * 逐字稿 basename 判定：返回对应音频基础名，不匹配返回 null。
+ * 兼容音频重名序号（`... 1 逐字稿`）与 md 二次重名（`... 逐字稿 1`）。
+ * 旧 hash 名（如 `xxx-transcript`）不匹配，避免误当听记找回。
+ */
+export function matchTranscriptBasename(basename: string, displayName: string): string | null {
+	const pattern = new RegExp(
+		`^(\\d{4}-\\d{2}-\\d{2} ${escapeRegExp(displayName)}(?: \\d+)?) 逐字稿(?: \\d+)?$`,
+	);
+	const match = pattern.exec(basename);
+	return match ? match[1] : null;
+}
+
+/** 目录内文件的命名判定所需字段（与 TFile 解耦，便于单测） */
+export interface NamingFileInfo {
+	basename: string;
+	extension: string;
+	mtime: number;
+}
+
+export interface SessionFileCandidate {
+	format: SessionFileFormat;
+	/** 音频基础名（不含扩展名） */
+	audioBaseName: string;
+	/** 音频扩展名 */
+	audioExtension: string;
+	/** 逐字稿 md 的 basename（不含扩展名）；webm 为 null */
+	transcriptBaseName: string | null;
+	mtime: number;
+}
+
+/**
+ * 重绑找回：按来源扫描该目录内属于 displayName 的最新一组文件。
+ * - tingji：只认统一命名的逐字稿 md（旧 hash 名、webm、mp3、json 与相近前缀忽略）
+ * - webm：沿用既有命名判定；本轮仅供接口/单测，讯飞侧找回不接线
+ */
+export function findLatestSessionFiles(
+	files: readonly NamingFileInfo[],
+	displayName: string,
+	format: SessionFileFormat,
+): SessionFileCandidate | null {
+	let latest: SessionFileCandidate | null = null;
+
+	for (const file of files) {
+		const extension = file.extension.toLowerCase();
+		let candidate: SessionFileCandidate | null = null;
+
+		if (format === "tingji") {
+			if (extension !== "md") continue;
+			const audioBaseName = matchTranscriptBasename(file.basename, displayName);
+			if (!audioBaseName) continue;
+			candidate = {
+				format,
+				audioBaseName,
+				audioExtension: "mp3",
+				transcriptBaseName: file.basename,
+				mtime: file.mtime,
+			};
+		} else {
+			if (extension !== "webm" || !isOwnedAudioBasename(file.basename, displayName)) continue;
+			candidate = {
+				format,
+				audioBaseName: file.basename,
+				audioExtension: "webm",
+				transcriptBaseName: null,
+				mtime: file.mtime,
+			};
+		}
+
+		if (!latest || candidate.mtime > latest.mtime) latest = candidate;
+	}
+
+	return latest;
+}
+
+/** 规范化扩展名：去前导点/空白，仅接受字母数字；否则回落默认值 */
+function normalizeExtension(value: string | undefined, fallback: string): string {
+	const cleaned = String(value ?? "")
+		.replace(/^\.+/, "")
+		.trim()
+		.toLowerCase();
+	return /^[a-z0-9]+$/.test(cleaned) ? cleaned : fallback;
 }
 
 /** Obsidian 路径以 `/` 分隔；去掉首尾分隔符，并兼容传入 Windows 反斜杠 */
