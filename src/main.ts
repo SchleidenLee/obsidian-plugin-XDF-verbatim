@@ -17,6 +17,7 @@ import {
 	uniquePath,
 } from "./util/vault";
 import { isOwnedAudioBasename, isOwnedAudioPath } from "./util/audio-naming";
+import { isImportBusy, isTingjiSessionInFolder } from "./util/session-guard";
 import { buildAudioBaseName, sanitizeFileName } from "./util/format";
 import { sha256Hex } from "./util/crypto";
 import { AudioProcessStatus, renderTranscriptMarkdown, TingjiError } from "./tingji";
@@ -357,6 +358,12 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 	 * 新建 tingji 会话 → 正文播放器 + 首页音频/转写稿两条链接。
 	 */
 	async selectTingji(fileId: string): Promise<void> {
+		// 忙碌守卫：录音或转写 / 整理 / 写入进行中不得覆盖当前会话
+		if (isImportBusy(this.session?.state, this.recorder?.isActive() ?? false)) {
+			new Notice("录音或转写/整理进行中，无法导入听记。");
+			return;
+		}
+
 		const binding = this.binding;
 		if (!binding) {
 			new Notice("请先绑定会议记录或教研笔记。");
@@ -560,6 +567,12 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 		try {
 			const folder = this.app.vault.getFolderByPath(binding.attachmentDir);
 			if (!folder) return null;
+
+			// 保护 tingji 会话：其音频是 mp3，webm 命名规则识别不了；只要仍在本次例会
+			// attachment 内，就不得用 webm 候选重建空会话覆盖转写稿 / 整理稿。
+			if (isTingjiSessionInFolder(this.session, binding.attachmentDir)) {
+				return null;
+			}
 
 			// 保护已有会话：直接按 session 路径判断目录与类型，不依赖候选列表命中，
 			// 避免磁盘候选变化（如重名文件被删）时冲掉转写稿 / 整理稿。

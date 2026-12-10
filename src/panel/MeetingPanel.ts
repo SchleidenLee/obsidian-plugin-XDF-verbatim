@@ -208,7 +208,7 @@ export class MeetingPanel extends ItemView {
 			text: this.tingjiItems === null ? "查看最近听记" : "刷新列表",
 			cls: "xdf-verbatim-btn",
 		});
-		loadButton.disabled = this.tingjiLoading || !bound;
+		loadButton.disabled = this.tingjiLoading || !bound || this.isBusy();
 		loadButton.addEventListener("click", () => {
 			void this.loadTingji();
 		});
@@ -249,7 +249,7 @@ export class MeetingPanel extends ItemView {
 				text: "导入",
 				cls: "xdf-verbatim-btn",
 			});
-			importButton.disabled = this.tingjiLoading || !bound;
+			importButton.disabled = this.tingjiLoading || !bound || this.isBusy();
 			importButton.addEventListener("click", () => {
 				void this.importTingji(item.fileId);
 			});
