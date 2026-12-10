@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
 	buildSessionFileNamePlan,
 	buildTranscriptBaseName,
-	findLatestSessionFiles,
+	findLatestSessionFilePair,
 	isOwnedAudioBasename,
 	isOwnedAudioPath,
 	isOwnedMp3Path,
@@ -93,20 +93,21 @@ test("逐字稿名匹配并回推音频基础名", () => {
 	assert.equal(matchTranscriptBasename("2026-12-11 教研笔记2 逐字稿", "教研笔记"), null);
 });
 
-test("重绑找回：取最新一组，忽略 mp3/json/旧 hash 名与相近前缀", () => {
+test("两源统一找回：mp3+逐字稿对取最新，忽略 json/旧 hash 名与相近前缀", () => {
 	const files = [
-		{ basename: "2026-12-10 教研笔记 逐字稿", extension: "md", mtime: 100 },
-		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "md", mtime: 200 },
-		{ basename: "2026-12-11 教研笔记 1 逐字稿", extension: "md", mtime: 300 },
-		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "json", mtime: 400 },
-		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "mp3", mtime: 500 },
-		{ basename: "7cf16486ca4e465e85e32e12a8fbcb09-transcript", extension: "md", mtime: 900 },
-		{ basename: "2026-12-11 教研笔记2 逐字稿", extension: "md", mtime: 950 },
-		{ basename: "2026-12-11 会议记录 逐字稿", extension: "md", mtime: 990 },
+		{ basename: "2026-12-10 教研笔记", extension: "mp3", mtime: 100 },
+		{ basename: "2026-12-10 教研笔记 逐字稿", extension: "md", mtime: 110 },
+		{ basename: "2026-12-11 教研笔记", extension: "mp3", mtime: 200 },
+		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "md", mtime: 210 },
+		{ basename: "2026-12-11 教研笔记 1", extension: "mp3", mtime: 300 },
+		{ basename: "2026-12-11 教研笔记 1 逐字稿", extension: "md", mtime: 310 },
+		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "json", mtime: 900 },
+		{ basename: "7cf16486ca4e465e85e32e12a8fbcb09-transcript", extension: "md", mtime: 950 },
+		{ basename: "2026-12-11 教研笔记2", extension: "mp3", mtime: 980 },
+		{ basename: "2026-12-11 会议记录", extension: "mp3", mtime: 990 },
 	];
 
-	assert.deepEqual(findLatestSessionFiles(files, "教研笔记", "tingji"), {
-		format: "tingji",
+	assert.deepEqual(findLatestSessionFilePair(files, "教研笔记"), {
 		audioBaseName: "2026-12-11 教研笔记 1",
 		audioExtension: "mp3",
 		transcriptBaseName: "2026-12-11 教研笔记 1 逐字稿",
@@ -114,22 +115,53 @@ test("重绑找回：取最新一组，忽略 mp3/json/旧 hash 名与相近前�
 	});
 });
 
-test("重绑找回：只有 webm 时不做 tingji 找回", () => {
-	const files = [{ basename: "2026-12-11 教研笔记", extension: "webm", mtime: 1 }];
-	assert.equal(findLatestSessionFiles(files, "教研笔记", "tingji"), null);
+test("两源统一找回：webm+逐字稿对同样回稿", () => {
+	const files = [
+		{ basename: "2026-12-11 教研笔记", extension: "webm", mtime: 100 },
+		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "md", mtime: 150 },
+	];
+	assert.deepEqual(findLatestSessionFilePair(files, "教研笔记"), {
+		audioBaseName: "2026-12-11 教研笔记",
+		audioExtension: "webm",
+		transcriptBaseName: "2026-12-11 教研笔记 逐字稿",
+		mtime: 100,
+	});
 });
 
-test("找回扫描按来源参数化：webm 模式可用（本轮讯飞不接线）", () => {
+test("两源统一找回：webm 无逐字稿降级为仅音频（旧数据兼容）", () => {
 	const files = [
-		{ basename: "2026-12-10 教研笔记", extension: "webm", mtime: 100 },
-		{ basename: "2026-12-11 教研笔记 1", extension: "webm", mtime: 200 },
-		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "md", mtime: 300 },
+		{ basename: "2026-12-11 教研笔记", extension: "webm", mtime: 200 },
+		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "json", mtime: 300 },
 	];
-	assert.deepEqual(findLatestSessionFiles(files, "教研笔记", "webm"), {
-		format: "webm",
-		audioBaseName: "2026-12-11 教研笔记 1",
+	assert.deepEqual(findLatestSessionFilePair(files, "教研笔记"), {
+		audioBaseName: "2026-12-11 教研笔记",
 		audioExtension: "webm",
 		transcriptBaseName: null,
 		mtime: 200,
 	});
+});
+
+test("音频缺失时允许仅凭逐字稿回稿（听记 mp3 被删）", () => {
+	const files = [{ basename: "2026-12-11 教研笔记 逐字稿", extension: "md", mtime: 500 }];
+	assert.equal(findLatestSessionFilePair(files, "教研笔记"), null);
+	assert.deepEqual(findLatestSessionFilePair(files, "教研笔记", ["webm", "mp3"], { allowTranscriptOnly: true }), {
+		audioBaseName: "2026-12-11 教研笔记",
+		audioExtension: "",
+		transcriptBaseName: "2026-12-11 教研笔记 逐字稿",
+		mtime: 500,
+	});
+});
+
+test("两源统一找回：按可接受音频后缀集合过滤", () => {
+	const files = [
+		{ basename: "2026-12-11 教研笔记", extension: "webm", mtime: 100 },
+		{ basename: "2026-12-11 教研笔记 1", extension: "mp3", mtime: 900 },
+	];
+	assert.deepEqual(findLatestSessionFilePair(files, "教研笔记", ["webm"]), {
+		audioBaseName: "2026-12-11 教研笔记",
+		audioExtension: "webm",
+		transcriptBaseName: null,
+		mtime: 100,
+	});
+	assert.equal(findLatestSessionFilePair([], "教研笔记"), null);
 });

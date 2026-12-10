@@ -130,55 +130,75 @@ export interface NamingFileInfo {
 }
 
 export interface SessionFileCandidate {
-	format: SessionFileFormat;
 	/** 音频基础名（不含扩展名） */
 	audioBaseName: string;
-	/** 音频扩展名 */
+	/** 实际音频扩展名；仅有逐字稿、音频缺失时为空字符串 */
 	audioExtension: string;
-	/** 逐字稿 md 的 basename（不含扩展名）；webm 为 null */
+	/** 逐字稿 md 的 basename（不含扩展名）；缺失为 null（降级为仅音频） */
 	transcriptBaseName: string | null;
+	/** 音频文件的修改时间（选最新录音的依据；逐字稿只做配对） */
 	mtime: number;
 }
 
+export interface FindSessionFileOptions {
+	/** 音频缺失时允许仅凭逐字稿返回候选（听记 mp3 被删仍可回稿） */
+	allowTranscriptOnly?: boolean;
+}
+
 /**
- * 重绑找回：按来源扫描该目录内属于 displayName 的最新一组文件。
- * - tingji：只认统一命名的逐字稿 md（旧 hash 名、webm、mp3、json 与相近前缀忽略）
- * - webm：沿用既有命名判定；本轮仅供接口/单测，讯飞侧找回不接线
+ * 两源统一的重绑找回：在该目录文件中找属于 displayName 的最新「音频+逐字稿」对。
+ * 输入按可接受音频后缀集合参数化（本地录音 webm / 听记 mp3 等）。
+ * - 逐字稿缺失时降级为仅音频（兼容历史无落盘文件的旧数据）
+ * - 逐字稿只认统一命名（`yyyy-MM-dd {displayName}[ N] 逐字稿`），旧 hash 名与相近前缀忽略
  */
-export function findLatestSessionFiles(
+export function findLatestSessionFilePair(
 	files: readonly NamingFileInfo[],
 	displayName: string,
-	format: SessionFileFormat,
+	audioExtensions: readonly string[] = ["webm", "mp3"],
+	options: FindSessionFileOptions = {},
 ): SessionFileCandidate | null {
-	let latest: SessionFileCandidate | null = null;
+	const allowed = new Set(
+		audioExtensions.map((ext) => ext.replace(/^\.+/, "").trim().toLowerCase()).filter(Boolean),
+	);
 
+	// 先按音频基础名索引最新的逐字稿 md
+	const transcripts = new Map<string, NamingFileInfo>();
+	for (const file of files) {
+		if (file.extension.toLowerCase() !== "md") continue;
+		const audioBaseName = matchTranscriptBasename(file.basename, displayName);
+		if (!audioBaseName) continue;
+		const existing = transcripts.get(audioBaseName);
+		if (!existing || file.mtime > existing.mtime) transcripts.set(audioBaseName, file);
+	}
+
+	let latest: SessionFileCandidate | null = null;
 	for (const file of files) {
 		const extension = file.extension.toLowerCase();
-		let candidate: SessionFileCandidate | null = null;
+		if (!allowed.has(extension)) continue;
+		if (!isOwnedAudioBasename(file.basename, displayName)) continue;
 
-		if (format === "tingji") {
-			if (extension !== "md") continue;
-			const audioBaseName = matchTranscriptBasename(file.basename, displayName);
-			if (!audioBaseName) continue;
-			candidate = {
-				format,
+		const transcript = transcripts.get(file.basename);
+		if (latest && file.mtime <= latest.mtime) continue;
+
+		latest = {
+			audioBaseName: file.basename,
+			audioExtension: extension,
+			transcriptBaseName: transcript ? transcript.basename : null,
+			mtime: file.mtime,
+		};
+	}
+
+	// 音频缺失（如听记 mp3 被删）：允许仅凭最新逐字稿回稿，audioExtension 置空
+	if (!latest && options.allowTranscriptOnly) {
+		for (const [audioBaseName, transcript] of transcripts) {
+			if (latest && transcript.mtime <= latest.mtime) continue;
+			latest = {
 				audioBaseName,
-				audioExtension: "mp3",
-				transcriptBaseName: file.basename,
-				mtime: file.mtime,
-			};
-		} else {
-			if (extension !== "webm" || !isOwnedAudioBasename(file.basename, displayName)) continue;
-			candidate = {
-				format,
-				audioBaseName: file.basename,
-				audioExtension: "webm",
-				transcriptBaseName: null,
-				mtime: file.mtime,
+				audioExtension: "",
+				transcriptBaseName: transcript.basename,
+				mtime: transcript.mtime,
 			};
 		}
-
-		if (!latest || candidate.mtime > latest.mtime) latest = candidate;
 	}
 
 	return latest;

@@ -19,12 +19,9 @@ import {
 import {
 	buildSessionFileNamePlan,
 	buildTranscriptBaseName,
-	findLatestSessionFiles,
-	isOwnedAudioBasename,
+	findLatestSessionFilePair,
 	isOwnedAudioPath,
-	isOwnedMp3Path,
 } from "./util/audio-naming";
-import type { SessionFileCandidate } from "./util/audio-naming";
 import { isImportBusy, isTingjiSessionInFolder } from "./util/session-guard";
 import {
 	extractTranscriptText,
@@ -98,7 +95,63 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 
 	/** 绑定关系不持久化，因此与 saveSettings 写同样的负载 */
 	async saveSession(): Promise<void> {
-		await this.saveData({ settings: this.settings, session: this.session });
+		await this.persistSession();
+		await this.syncLocalTranscript();
+	}
+
+	/** 只写 data.json；内部状态切换用，避免无关的转写稿落盘 */
+	private persistSession(): Promise<void> {
+		return this.saveData({ settings: this.settings, session: this.session });
+	}
+
+	/**
+	 * 本地录音转写稿落盘：`yyyy-MM-dd {displayName} 逐字稿.md`（与听记同一命名/公共函数）。
+	 * 转写完成与面板防抖保存都会走到；内容未变不写盘。
+	 * 听记来源的 md 由导入时渲染，不在此覆盖。
+	 */
+	private async syncLocalTranscript(): Promise<void> {
+		try {
+			const session = this.session;
+			if (!session || session.source !== "local") return;
+
+			const transcript = session.transcript;
+			if (!transcript.trim()) return;
+
+			const audioName = lastPathSegment(session.audioPath);
+			const audioStem = audioName.replace(/\.[^.]+$/, "");
+			if (!audioStem) return;
+
+			const slash = session.audioPath.lastIndexOf("/");
+			const dir = slash === -1 ? "" : session.audioPath.slice(0, slash);
+			const transcriptName = buildTranscriptBaseName(audioStem);
+			const path = dir ? `${dir}/${transcriptName}.md` : `${transcriptName}.md`;
+			const content = `${transcript.replace(/\s+$/, "")}\n`;
+
+			const existing = this.app.vault.getAbstractFileByPath(path);
+			if (existing instanceof TFile) {
+				if ((await this.app.vault.read(existing)) !== content) {
+					await this.app.vault.modify(existing, content);
+				}
+				return;
+			}
+			await this.app.vault.create(path, content);
+		} catch (error) {
+			// 落盘失败不阻断 data.json 保存与主流程
+			console.error("XDF Verbatim: 落盘本地转写稿失败", error);
+		}
+	}
+
+	/** 本地录音转写完成后，在绑定页面补逐字稿链接（幂等；未绑定跳过） */
+	private async ensureLocalTranscriptLink(session: Session): Promise<void> {
+		const binding = this.binding;
+		if (!binding) return;
+		try {
+			const audioStem = lastPathSegment(session.audioPath).replace(/\.[^.]+$/, "");
+			if (!audioStem) return;
+			await this.insertTranscriptLink(binding, `${buildTranscriptBaseName(audioStem)}.md`);
+		} catch (error) {
+			console.error("XDF Verbatim: 插入逐字稿链接失败", error);
+		}
 	}
 
 	/** 面板订阅状态变化；返回取消函数 */
@@ -347,6 +400,7 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 			session.state = "transcribed";
 			session.error = null;
 			await this.saveSession();
+			await this.ensureLocalTranscriptLink(session);
 			this.notify();
 			new Notice("转写完成。");
 		} catch (error) {
@@ -592,17 +646,17 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 	// ── 内部工具 ───────────────────────────────────────────
 
 	/**
-	 * 绑定页面后，按命名约定找回该页已录音频/听记逐字稿并重建会话；返回文件名或 null。
-	 * 目录不存在 / 无匹配候选 / 已有同目录同类型会话时均返回 null，不影响绑定主流程。
-	 * 听记（md+mp3）与本地录音（webm）并存时取较新的一组。
+	 * 绑定页面后，两源统一找回该页最新的「音频+逐字稿」对并重建会话；返回文件名或 null。
+	 * 目录不存在 / 无匹配候选 / 已有同目录会话时返回 null，不影响绑定主流程。
+	 * 逐字稿缺失时降级为仅找回音频（兼容历史无落盘文件的旧数据）。
 	 */
 	private async restoreSessionFromBinding(binding: Binding, displayName: string): Promise<string | null> {
 		try {
 			const folder = this.app.vault.getFolderByPath(binding.attachmentDir);
 			if (!folder) return null;
 
-			// 保护 tingji 会话：其音频是 mp3，webm 命名规则识别不了；只要仍在本次例会
-			// attachment 内，就不得用 webm 候选重建空会话覆盖转写稿 / 整理稿。
+			// 保护 tingji 会话：只要仍在本次例会 attachment 内，就不得用其他候选重建
+			// 空会话覆盖转写稿 / 整理稿。
 			if (isTingjiSessionInFolder(this.session, binding.attachmentDir)) {
 				return null;
 			}
@@ -615,81 +669,66 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 
 			const files = folder.children.filter((child): child is TFile => child instanceof TFile);
 
-			// 候选：基础名 `yyyy-MM-dd 类型.webm`；重名含空格数字（现行）与 ` (n)`（历史兼容）
-			const webmFile = files
-				.filter((file) => file.extension === "webm" && isOwnedAudioBasename(file.basename, displayName))
-				.sort((a, b) => b.stat.mtime - a.stat.mtime)[0] ?? null;
-
-			// 听记候选：只认统一命名的逐字稿 md（旧 hash 名不匹配，不会误捡）
-			const tingjiCandidate = findLatestSessionFiles(
+			// 两源同一参数化函数：输入目录文件 + 页面名 + 可接受音频后缀集合
+			const candidate = findLatestSessionFilePair(
 				files.map((file) => ({
 					basename: file.basename,
 					extension: file.extension,
 					mtime: file.stat.mtime,
 				})),
 				displayName,
-				"tingji",
+				["webm", "mp3"],
+				{ allowTranscriptOnly: true },
 			);
+			if (!candidate) return null;
 
-			if (tingjiCandidate && (!webmFile || tingjiCandidate.mtime >= webmFile.stat.mtime)) {
-				const restored = await this.restoreTingjiSession(binding, displayName, tingjiCandidate);
-				if (restored) return restored;
+			// 音频缺失时仅回稿：audioExtension 为空，按同前缀 mp3 记路径（面板可直接整理）
+			const hasAudio = candidate.audioExtension !== "";
+			const audioPath = hasAudio
+				? `${binding.attachmentDir}/${candidate.audioBaseName}.${candidate.audioExtension}`
+				: `${binding.attachmentDir}/${candidate.audioBaseName}.mp3`;
+			let hash = "";
+			if (hasAudio) {
+				const audioFile = this.app.vault.getAbstractFileByPath(audioPath);
+				if (!(audioFile instanceof TFile)) return null;
+				hash = await sha256Hex(await this.app.vault.readBinary(audioFile));
 			}
 
-			if (!webmFile) return null;
+			let transcript = "";
+			if (candidate.transcriptBaseName) {
+				const mdFile = this.app.vault.getAbstractFileByPath(
+					`${binding.attachmentDir}/${candidate.transcriptBaseName}.md`,
+				);
+				if (mdFile instanceof TFile) {
+					transcript = extractTranscriptText(await this.app.vault.read(mdFile));
+				}
+			}
+			if (!hasAudio && !transcript) return null;
 
-			const buffer = await this.app.vault.readBinary(webmFile);
-			const hash = await sha256Hex(buffer);
-			this.session = createEmptySession(webmFile.path, hash);
-			await this.saveSession();
-			return webmFile.basename;
+			// 仅回稿按听记处理，避免再次触发本地稿同步覆盖已有 md
+			const source = !hasAudio || candidate.audioExtension === "mp3" ? "tingji" : "local";
+			this.session = createEmptySession(audioPath, hash, source, null);
+			if (transcript) {
+				this.session.transcript = transcript;
+				this.session.state = "transcribed";
+			}
+			await this.persistSession();
+
+			// 有逐字稿时幂等补齐正文播放器与链接；旧数据无稿保持原行为
+			if (transcript && candidate.transcriptBaseName) {
+				try {
+					if (hasAudio) await this.insertPlayer(binding, lastPathSegment(audioPath));
+					await this.insertTranscriptLink(binding, `${candidate.transcriptBaseName}.md`);
+				} catch (error) {
+					console.error("XDF Verbatim: 补齐转写稿引用失败", error);
+				}
+			}
+
+			return hasAudio ? lastPathSegment(audioPath) : `${candidate.transcriptBaseName}.md`;
 		} catch (error) {
 			console.error("XDF Verbatim: 找回已录音频失败", error);
 			return null;
 		}
-	}
-
-	/**
-	 * 按命名找回听记：读逐字稿 md 回填 transcript，同前缀 mp3 存在则作为音频；
-	 * 缺 mp3 只回稿也可。返回找回的文件名或 null（md 缺失 / 空稿）。
-	 */
-	private async restoreTingjiSession(
-		binding: Binding,
-		displayName: string,
-		candidate: SessionFileCandidate,
-	): Promise<string | null> {
-		const transcriptBaseName = candidate.transcriptBaseName;
-		if (!transcriptBaseName) return null;
-
-		const mdFile = this.app.vault.getAbstractFileByPath(
-			`${binding.attachmentDir}/${transcriptBaseName}.md`,
-		);
-		if (!(mdFile instanceof TFile)) return null;
-
-		const transcript = extractTranscriptText(await this.app.vault.read(mdFile));
-		if (!transcript) return null;
-
-		const expectedAudioPath = `${binding.attachmentDir}/${candidate.audioBaseName}.mp3`;
-		const audioFile = this.app.vault.getAbstractFileByPath(expectedAudioPath);
-		const hasAudio =
-			audioFile instanceof TFile &&
-			isOwnedMp3Path(audioFile.path, binding.attachmentDir, displayName);
-		const hash = hasAudio ? await sha256Hex(await this.app.vault.readBinary(audioFile)) : "";
-
-		this.session = createEmptySession(expectedAudioPath, hash, "tingji", null);
-		this.session.transcript = transcript;
-		this.session.state = "transcribed";
-		await this.saveSession();
-
-		// 正文缺播放器 / 缺链接时幂等补齐
-		try {
-			if (hasAudio) await this.insertPlayer(binding, lastPathSegment(expectedAudioPath));
-			await this.insertTranscriptLink(binding, `${transcriptBaseName}.md`);
-		} catch (error) {
-			console.error("XDF Verbatim: 补齐听记引用失败", error);
-		}
-
-		return hasAudio ? lastPathSegment(expectedAudioPath) : mdFile.basename;
 	}
 
 	private async openPanel(): Promise<void> {
