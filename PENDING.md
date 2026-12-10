@@ -33,6 +33,11 @@
   - 列表实测字段确认：`myPermission=5`、`sourceChannelText="东方听记PC端"`、`audioStatus=4`（转写成功后）。
 - [ ] **涉及文件**：`src/main.ts`、`src/panel/MeetingPanel.ts`、`src/settings.ts`（听记 Token）、`src/types.ts`；听记客户端做成**插件内独立模块 `src/tingji/`**（2026-12-11 老师拍板：零 Obsidian 依赖、整目录可拷贝复用，后续课堂反馈插件直接取用），对齐 `xunfei.ts` 的 HttpAdapter 注入模式；签名逻辑移植自技能包 `src/gateway-sign.js`。
 - [ ] **实测进展（2026-12-11）**：老师已提供 Token，经技能包 CLI 验证网关加签与鉴权有效（prod 环境）；但账号下暂无任何听记记录（老师尚未在 App 录过音），`/audio/transcription` 发言人结构实测需等老师录一条转写完成后补做。落盘格式先按「转写 JSON 原样留存 + 尽力渲染发言人 Markdown」实现，实测后定稿。
+- [ ] **V16b 实机验收反馈补充（2026-12-11 老师拍板，纳入本轮验收门槛）**：
+  1. **统一命名**：听记导入的文件不再用服务端原名/hash 名，改与本地录音同一套约定（displayName=会议记录/教研笔记）：音频 `yyyy-MM-dd {displayName}.mp3`、逐字稿 `yyyy-MM-dd {displayName} 逐字稿.md`、原始 JSON `yyyy-MM-dd {displayName} 逐字稿.json`；重名沿用 uniquePath 空格序号规则。
+  2. **正文逐字稿链接**：导入后在**绑定页面**（会议记录页或教研笔记页，谁绑定进谁）播放器旁写入指向**该页自己逐字稿**的链接（如 `- [[2026-12-11 教研笔记 逐字稿.md|📝 转写逐字稿]]`）；首页 📂 两条链接保留不变。
+  3. **重绑找回**：解除绑定→重新绑定同一页面时，按上述命名扫描 attachment/，找回 mp3 + 逐字稿 md，恢复 session（transcript 回填、state=transcribed、source=tingji）并显示在面板，可直接整理；正文播放器/链接判重不重复插。讯飞 webm 找回路径行为不变。
+  4. 涉及：`src/util/audio-naming.ts`（扩展 mp3/逐字稿命名识别，保留 webm 语义）、`src/main.ts`（selectTingji 落盘命名、正文链接写入、restoreSessionFromBinding）、`src/util/vault.ts`（按既有工具复用）。验收追加：解绑重绑后逐字稿在面板回显；两个页面各挂各的逐字稿链接。
 - [ ] **验收**：面板列表可见最近听记 → 选中 → 转写中提示 → 转写完成后音频与转写稿落盘 attachment/、正文播放器（mp3 可播）与首页 📂 音频+转写稿两条链接写入 → 整理走现有链路产出正常；讯飞本地录音链路回归不受影响。
 
 
