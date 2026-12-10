@@ -52,6 +52,8 @@ test("路径保护：同目录同类型（含空格数字/历史括号）返回 
 test("路径保护：其他类型、其他目录、子目录、非 webm 均不保护", () => {
 	assert.equal(isOwnedAudioPath(`${DIR}/2026-11-05 教研笔记 2.webm`, DIR, NAME), false);
 	assert.equal(isOwnedAudioPath(`Other/2026-11-05 会议记录 1.webm`, DIR, NAME), false);
+	// 相近前缀目录不算同一 attachment
+	assert.equal(isOwnedAudioPath(`${DIR}2/2026-11-05 会议记录 1.webm`, DIR, NAME), false);
 	assert.equal(isOwnedAudioPath(`${DIR}/sub/2026-11-05 会议记录 1.webm`, DIR, NAME), false);
 	assert.equal(isOwnedAudioPath(`${DIR}/2026-11-05 会议记录 1.md`, DIR, NAME), false);
 });
@@ -122,6 +124,8 @@ test("两源统一找回：mp3+逐字稿对取最新，忽略 json/旧 hash 名�
 		{ basename: "2026-12-11 教研笔记 1 逐字稿", extension: "md", mtime: 310 },
 		{ basename: "2026-12-11 教研笔记 逐字稿", extension: "json", mtime: 900 },
 		{ basename: "7cf16486ca4e465e85e32e12a8fbcb09-transcript", extension: "md", mtime: 950 },
+		// 旧听记原名/哈希名音频：不按新命名认领，也不报错
+		{ basename: "7cf16486ca4e465e85e32e12a8fbcb09", extension: "mp3", mtime: 960 },
 		{ basename: "2026-12-11 教研笔记2", extension: "mp3", mtime: 980 },
 		{ basename: "2026-12-11 会议记录", extension: "mp3", mtime: 990 },
 	];
