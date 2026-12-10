@@ -21,11 +21,11 @@ import {
 	buildSessionFileNamePlan,
 	buildTranscriptBaseName,
 	buildTranscriptBaseNameForAudio,
-	buildTranscriptPathForAudio,
 	findLatestSessionFilePair,
 	isOwnedAudioPath,
 	SESSION_AUDIO_FORMATS,
 } from "./util/audio-naming";
+import { planTranscriptSync, shouldSyncTranscriptOnSave } from "./util/transcript-sync";
 import { isImportBusy, isTingjiSessionInFolder } from "./util/session-guard";
 import {
 	extractTranscriptText,
@@ -100,7 +100,7 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 	/** 绑定关系不持久化，因此与 saveSettings 写同样的负载 */
 	async saveSession(): Promise<void> {
 		await this.persistSession();
-		await this.syncLocalTranscript();
+		await this.syncTranscriptOnSave();
 	}
 
 	/** 只写 data.json；内部状态切换用，避免无关的转写稿落盘 */
@@ -109,27 +109,24 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 	}
 
 	/**
-	 * 本地录音转写稿落盘：`yyyy-MM-dd {displayName} 逐字稿.md`（与听记同一命名/公共函数）。
-	 * 转写完成与面板防抖保存都会走到；内容未变不写盘。
-	 * 听记来源的 md 由导入时渲染，不在此覆盖。
+	 * 转写稿保存时同步落盘：`yyyy-MM-dd {displayName} 逐字稿.md`（与听记同一命名/公共函数）。
+	 * 转写完成与面板防抖保存都会走到；同一音频覆盖同一文件，内容未变不写盘。
+	 * 听记来源由导入时渲染 md，策略表标记为不同步。
 	 */
-	private async syncLocalTranscript(): Promise<void> {
+	private async syncTranscriptOnSave(): Promise<void> {
 		try {
 			const session = this.session;
-			if (!session || session.source !== "local") return;
+			if (!session || !shouldSyncTranscriptOnSave(session.source)) return;
 
-			const transcript = session.transcript;
-			if (!transcript.trim()) return;
+			const plan = planTranscriptSync(session.audioPath, session.transcript);
+			if (!plan) return;
 
-			const path = buildTranscriptPathForAudio(session.audioPath);
-			if (!path) return;
-
-			const written = await writeTextFile(this.app, path, `${transcript.replace(/\s+$/, "")}\n`);
+			const written = await writeTextFile(this.app, plan.path, plan.content);
 			// md 新建/更新后确保正文链接存在（幂等；未绑定则跳过）
 			if (written) await this.ensureLocalTranscriptLink(session);
 		} catch (error) {
 			// 落盘失败不阻断 data.json 保存与主流程
-			console.error("XDF Verbatim: 落盘本地转写稿失败", error);
+			console.error("XDF Verbatim: 落盘转写稿失败", error);
 		}
 	}
 
