@@ -1,6 +1,7 @@
 import { ItemView, Modal } from "obsidian";
 import type { App, WorkspaceLeaf } from "obsidian";
 import { PROMPT_SPECS } from "../llm/prompts";
+import type { TingjiListItem } from "../tingji";
 import type { Binding, Session, SessionState, VerbatimSettings } from "../types";
 import { formatDuration, recordedMs } from "../util/format";
 
@@ -10,6 +11,8 @@ export interface PanelHost {
 	settings: VerbatimSettings;
 	session: Session | null;
 	binding: Binding | null;
+	/** 最近一次操作进度文案（听记轮询等） */
+	progress: string;
 	/** docType 是 PromptSpec.docType 小写 key（"meeting" / "research"） */
 	bindCurrentFile(docType: string): Promise<Binding | null>;
 	unbind(): void;
@@ -18,6 +21,10 @@ export interface PanelHost {
 	resumeRecording(): void;
 	stopRecording(): Promise<void>;
 	transcribe(): Promise<void>;
+	/** 拉取最近 7 天听记列表（东方听记） */
+	fetchTingjiList(): Promise<TingjiListItem[]>;
+	/** 导入选中听记：轮询转写状态 → 拉转写稿与音频 → 落盘 → 写回 */
+	selectTingji(fileId: string): Promise<void>;
 	organize(): Promise<void>;
 	writeToNote(): Promise<void>;
 	saveSession(): Promise<void>;
@@ -56,6 +63,10 @@ export class MeetingPanel extends ItemView {
 	private tickHandle: number | null = null;
 	private saveHandle: number | null = null;
 	private timerEl: HTMLElement | null = null;
+	/** 听记列表（面板内存，刷新覆盖） */
+	private tingjiItems: TingjiListItem[] | null = null;
+	private tingjiLoading = false;
+	private tingjiError = "";
 
 	constructor(leaf: WorkspaceLeaf, host: PanelHost) {
 		super(leaf);
@@ -101,6 +112,7 @@ export class MeetingPanel extends ItemView {
 		this.timerEl = null;
 		this.renderBinding(root);
 		this.renderRecording(root);
+		this.renderTingjiImport(root);
 		this.renderTranscribe(root);
 		this.renderOrganize(root);
 		this.renderWrite(root);
@@ -186,6 +198,92 @@ export class MeetingPanel extends ItemView {
 		});
 	}
 
+	/** 从东方听记导入：最近 7 天列表 → 手动点选一条 */
+	private renderTingjiImport(root: HTMLElement): void {
+		const section = this.createSection(root, "从听记导入");
+		const bound = this.host.binding !== null;
+
+		const row = section.createDiv({ cls: "xdf-verbatim-btn-row" });
+		const loadButton = row.createEl("button", {
+			text: this.tingjiItems === null ? "查看最近听记" : "刷新列表",
+			cls: "xdf-verbatim-btn",
+		});
+		loadButton.disabled = this.tingjiLoading || !bound;
+		loadButton.addEventListener("click", () => {
+			void this.loadTingji();
+		});
+
+		if (!bound) {
+			section.createEl("p", {
+				text: "绑定会议记录或教研笔记后可导入听记。",
+				cls: "xdf-verbatim-hint",
+			});
+		}
+
+		if (this.host.progress) {
+			section.createDiv({ cls: "xdf-verbatim-status", text: this.host.progress });
+		}
+		if (this.tingjiError) {
+			section.createEl("p", { text: this.tingjiError, cls: "xdf-verbatim-hint" });
+		}
+
+		const items = this.tingjiItems;
+		if (items === null) return;
+		if (items.length === 0) {
+			section.createEl("p", { text: "最近 7 天没有听记记录。", cls: "xdf-verbatim-hint" });
+			return;
+		}
+
+		const list = section.createDiv({ cls: "xdf-verbatim-card" });
+		for (const item of items) {
+			const card = list.createDiv({ cls: "xdf-verbatim-binding" });
+			card.createSpan({ cls: "xdf-verbatim-doc-type", text: item.title || item.fileId });
+			card.createSpan({ cls: "xdf-verbatim-sep", text: " · " });
+			card.createSpan({
+				cls: "xdf-verbatim-folder",
+				text: [item.createTime, item.durationText, item.audioProcessStatusText]
+					.filter((part) => part.length > 0)
+					.join(" · "),
+			});
+			const importButton = card.createEl("button", {
+				text: "导入",
+				cls: "xdf-verbatim-btn",
+			});
+			importButton.disabled = this.tingjiLoading || !bound;
+			importButton.addEventListener("click", () => {
+				void this.importTingji(item.fileId);
+			});
+		}
+	}
+
+	private async loadTingji(): Promise<void> {
+		this.tingjiLoading = true;
+		this.tingjiError = "";
+		this.render();
+		try {
+			this.tingjiItems = await this.host.fetchTingjiList();
+		} catch (error) {
+			this.tingjiError = error instanceof Error ? error.message : String(error);
+		} finally {
+			this.tingjiLoading = false;
+			this.render();
+		}
+	}
+
+	private async importTingji(fileId: string): Promise<void> {
+		this.tingjiLoading = true;
+		this.tingjiError = "";
+		this.render();
+		try {
+			await this.host.selectTingji(fileId);
+		} catch {
+			// 失败提示由 host 统一处理
+		} finally {
+			this.tingjiLoading = false;
+			this.render();
+		}
+	}
+
 	private renderTranscribe(root: HTMLElement): void {
 		const section = this.createSection(root, "转写");
 		const session = this.host.session;
@@ -266,9 +364,10 @@ export class MeetingPanel extends ItemView {
 		});
 	}
 
-	/** 录音 / 上传 / 转写 / 整理 / 写入进行中 */
+	/** 录音 / 听记导入 / 上传 / 转写 / 整理 / 写入进行中 */
 	private isBusy(): boolean {
 		if (this.recordState !== "idle") return true;
+		if (this.tingjiLoading) return true;
 		const state = this.host.session?.state;
 		return (
 			state === "uploading" ||
@@ -422,6 +521,8 @@ export class MeetingPanel extends ItemView {
 		} catch {
 			// 失败提示由 host 统一处理
 		} finally {
+			this.tingjiItems = null;
+			this.tingjiError = "";
 			this.resetTimer();
 			this.render();
 		}

@@ -1,5 +1,6 @@
 import { App, Plugin, PluginSettingTab, Setting } from "obsidian";
 
+import { DEFAULT_TINGJI_SETTINGS } from "./tingji";
 import type { VerbatimSettings } from "./types";
 
 export const DEFAULT_SETTINGS: VerbatimSettings = {
@@ -16,6 +17,7 @@ export const DEFAULT_SETTINGS: VerbatimSettings = {
 		apiKey: "",
 		model: "",
 	},
+	tingji: { ...DEFAULT_TINGJI_SETTINGS },
 };
 
 export interface SettingsHost {
@@ -34,6 +36,24 @@ export class VerbatimSettingTab extends PluginSettingTab {
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
+
+		containerEl.createEl("h2", { text: "东方听记" });
+
+		new Setting(containerEl)
+			.setName("Token")
+			.setDesc(
+				"东方听记 Web →「设置 → 连接 AI 工具」复制 Token 填入；用于从听记导入录音与发言人转写稿。",
+			)
+			.addText((text) => {
+				text.inputEl.type = "password";
+				text
+					.setPlaceholder("请输入东方听记 Token")
+					.setValue(this.host.settings.tingji.token)
+					.onChange(async (value) => {
+						this.host.settings.tingji.token = value.trim();
+						await this.host.saveSettings();
+					});
+			});
 
 		containerEl.createEl("h2", { text: "讯飞" });
 

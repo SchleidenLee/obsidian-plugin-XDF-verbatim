@@ -83,17 +83,22 @@ export function insertPlayerAtBodyTop(body: string, fileName: string): string {
 }
 
 /**
- * 在首页 `## 📂 本次会议文件` 区块下追加录音链接
- * `- [[audioName|🎧 会议录音]]`。
+ * 在首页 `## 📂 本次会议文件` 区块下追加文件链接
+ * `- [[fileName|label]]`（label 默认「🎧 会议录音」）。
  *
- * 已存在同一 audioName 的链接（含无别名形式）则跳过并返回 false；
+ * 已存在同一 fileName 的链接（含无别名形式）则跳过并返回 false；
  * 区块不存在时在文件末尾新建该标题再追加。返回是否发生了写入。
  */
-export async function appendMeetingLink(app: App, homeFile: TFile, audioName: string): Promise<boolean> {
+export async function appendMeetingLink(
+	app: App,
+	homeFile: TFile,
+	fileName: string,
+	label = "🎧 会议录音",
+): Promise<boolean> {
 	const content = await app.vault.read(homeFile);
-	if (containsAudioLink(content, audioName)) return false;
+	if (containsAudioLink(content, fileName)) return false;
 
-	const linkLine = `- [[${audioName}|🎧 会议录音]]`;
+	const linkLine = `- [[${fileName}|${label}]]`;
 	const lines = content.split("\n");
 
 	let headingIndex = -1;

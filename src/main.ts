@@ -4,6 +4,7 @@ import { MeetingPanel, VIEW_TYPE, type PanelHost } from "./panel/MeetingPanel";
 import { VerbatimSettingTab, type SettingsHost } from "./settings";
 import { MeetingRecorder } from "./record/Recorder";
 import { createXunfeiProvider } from "./providers/xunfei";
+import { createTingjiClient } from "./providers/tingji";
 import { createLlmClient } from "./llm/client";
 import { organize as organizeTranscript } from "./llm/organize";
 import { PROMPT_SPECS, findSpecByBasename } from "./llm/prompts";
@@ -16,8 +17,10 @@ import {
 	uniquePath,
 } from "./util/vault";
 import { isOwnedAudioBasename, isOwnedAudioPath } from "./util/audio-naming";
-import { buildAudioBaseName } from "./util/format";
+import { buildAudioBaseName, sanitizeFileName } from "./util/format";
 import { sha256Hex } from "./util/crypto";
+import { AudioProcessStatus, renderTranscriptMarkdown, TingjiError } from "./tingji";
+import type { TingjiListItem } from "./tingji";
 import { ATTACHMENT_DIR, MEETING_FOLDER_RE } from "./types";
 import type { Binding, Recorder, Session, VerbatimSettings } from "./types";
 
@@ -335,6 +338,116 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 		}
 	}
 
+	// ── 听记导入（东方听记） ───────────────────────────────
+
+	/** 拉取最近 7 天听记列表（dataScope=mine） */
+	async fetchTingjiList(): Promise<TingjiListItem[]> {
+		try {
+			const client = createTingjiClient(this.settings.tingji);
+			const result = await client.list();
+			return result.records;
+		} catch (error) {
+			new Notice(`获取听记列表失败：${messageOf(error)}`);
+			throw error;
+		}
+	}
+
+	/**
+	 * 导入一条听记：确认转写完成 → 拉转写稿与音频 → 落盘 attachment/ →
+	 * 新建 tingji 会话 → 正文播放器 + 首页音频/转写稿两条链接。
+	 */
+	async selectTingji(fileId: string): Promise<void> {
+		const binding = this.binding;
+		if (!binding) {
+			new Notice("请先绑定会议记录或教研笔记。");
+			return;
+		}
+
+		const client = createTingjiClient(this.settings.tingji);
+		try {
+			this.progress = "查询听记状态…";
+			this.notify();
+
+			let detail = await client.detail(fileId);
+			if (detail.audioProcessStatus === AudioProcessStatus.Failed) {
+				throw new TingjiError("听记转写失败，请检查听记 App 内的录音。", "TRANSCRIBE_FAILED");
+			}
+			if (detail.audioProcessStatus !== AudioProcessStatus.Success) {
+				detail = await client.pollUntilReady(fileId, (label) => {
+					this.progress = label;
+					this.notify();
+				});
+			}
+
+			this.progress = "获取转写稿…";
+			this.notify();
+			const transcript = await client.getTranscript(fileId);
+
+			this.progress = "获取音频下载地址…";
+			this.notify();
+			const downloadInfo = await client.getAudioDownloadInfo(fileId);
+
+			this.progress = "下载音频…";
+			this.notify();
+			const buffer = await client.downloadAudioBinary(downloadInfo.fileUrl);
+			const hash = await sha256Hex(buffer);
+
+			// 先落盘音频与两份转写稿，再建会话；中途失败不覆盖旧会话
+			await ensureFolder(this.app, binding.attachmentDir);
+			const audioPath = await this.saveTingjiAudio(binding, downloadInfo.fileName, fileId, buffer);
+			const audioFileName = lastPathSegment(audioPath);
+
+			const transcriptBase = sanitizeFileName(`${fileId}-transcript`) || `${fileId}-transcript`;
+			const rawPath = await uniquePath(this.app, binding.attachmentDir, transcriptBase, "json");
+			await this.app.vault.create(rawPath, JSON.stringify(transcript.raw, null, 2));
+			const mdPath = await uniquePath(this.app, binding.attachmentDir, transcriptBase, "md");
+			await this.app.vault.create(mdPath, renderTranscriptMarkdown(detail.title, transcript.segments));
+			const mdFileName = lastPathSegment(mdPath);
+
+			this.session = createEmptySession(audioPath, hash, "tingji", fileId);
+			this.session.transcript = transcript.text;
+			this.session.state = "transcribed";
+			await this.saveSession();
+
+			this.progress = "";
+			this.notify();
+
+			try {
+				await this.insertPlayer(binding, audioFileName);
+				await this.appendHomeLink(binding, audioFileName, "🎧 会议录音");
+				await this.appendHomeLink(binding, mdFileName, "📝 转写稿");
+			} catch (error) {
+				console.error("XDF Verbatim: 插入听记引用失败", error);
+				new Notice("听记已导入，但插入引用失败：" + messageOf(error));
+			}
+
+			new Notice(`已导入听记：${audioFileName}`);
+		} catch (error) {
+			this.progress = "";
+			this.notify();
+			new Notice(`导入听记失败：${messageOf(error)}`);
+			throw error;
+		}
+	}
+
+	/** 按服务端给出的文件名落盘 mp3（重名自动加序号） */
+	private async saveTingjiAudio(
+		binding: Binding,
+		fileName: string,
+		fileId: string,
+		buffer: ArrayBuffer,
+	): Promise<string> {
+		const fallback = `${fileId}.mp3`;
+		const rawName = sanitizeFileName(fileName || fallback) || fallback;
+		const match = /\.([A-Za-z0-9]+)$/.exec(rawName);
+		const ext = match ? match[1] : "mp3";
+		const base =
+			sanitizeFileName(match ? rawName.slice(0, rawName.length - match[0].length) : rawName) || fileId;
+		const path = await uniquePath(this.app, binding.attachmentDir, base, ext);
+		await this.app.vault.createBinary(path, buffer);
+		return path;
+	}
+
 	// ── 整理 ───────────────────────────────────────────────
 
 	async organize(): Promise<void> {
@@ -502,12 +615,12 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 		await this.app.vault.modify(target, `${frontmatter}${updatedBody}`);
 	}
 
-	/** 例会首页存在时，在「📂 本次会议文件」区块追加录音链接 */
-	private async appendHomeLink(binding: Binding, fileName: string): Promise<void> {
+	/** 例会首页存在时，在「📂 本次会议文件」区块追加文件链接 */
+	private async appendHomeLink(binding: Binding, fileName: string, label = "🎧 会议录音"): Promise<void> {
 		const folderName = lastPathSegment(binding.meetingFolder);
 		if (!folderName) return;
 		const home = this.app.vault.getAbstractFileByPath(`${binding.meetingFolder}/${folderName}.md`);
-		if (home instanceof TFile) await appendMeetingLink(this.app, home, fileName);
+		if (home instanceof TFile) await appendMeetingLink(this.app, home, fileName, label);
 	}
 
 	/** 统一失败处理：记 error 状态 + Notice；保存失败不掩盖原始错误 */
@@ -523,7 +636,7 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 	}
 }
 
-/** body 第一行若已是 webm 内嵌播放器则原样保留，否则按音频路径重新生成 */
+/** body 第一行若已是音频内嵌播放器则原样保留，否则按音频路径重新生成 */
 function resolvePlayerLine(body: string, session: Session): string {
 	const firstLine = body.replace(/^(?:\r?\n)+/, "").split("\n", 1)[0].trim();
 	if (PLAYER_LINE_RE.test(firstLine)) return firstLine;
@@ -532,8 +645,8 @@ function resolvePlayerLine(body: string, session: Session): string {
 	return fileName ? `![[${fileName}]]` : "";
 }
 
-/** 匹配单行 webm 播放器嵌入：`![[xxx.webm]]` 或 `![[xxx.webm|别名]]` */
-const PLAYER_LINE_RE = /^!\[\[[^\]]+\.webm(?:\|[^\]]*)?\]\]$/i;
+/** 匹配单行音频播放器嵌入：`![[xxx.webm|mp3|m4a]]` 或带别名 */
+const PLAYER_LINE_RE = /^!\[\[[^\]]+\.(?:webm|mp3|m4a)(?:\|[^\]]*)?\]\]$/i;
 
 /**
  * 从正文剥离掉首行的播放器嵌入（含其后的空白行）。

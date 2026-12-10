@@ -5,7 +5,8 @@
  * 注意：绑定关系（Binding）只存在面板内存，不写入这里。
  */
 import { DEFAULT_SETTINGS } from "./settings";
-import type { Session, SessionState, VerbatimSettings } from "./types";
+import { DEFAULT_TINGJI_SETTINGS } from "./tingji";
+import type { Session, SessionSource, SessionState, VerbatimSettings } from "./types";
 
 export interface PersistedData {
 	settings: VerbatimSettings;
@@ -26,7 +27,12 @@ const SESSION_STATES: SessionState[] = [
 ];
 
 /** 新会话：音频已落盘，尚未转写 / 整理 */
-export function createEmptySession(audioPath: string, audioHash: string): Session {
+export function createEmptySession(
+	audioPath: string,
+	audioHash: string,
+	source: SessionSource = "local",
+	tingjiFileId: string | null = null,
+): Session {
 	return {
 		audioPath,
 		audioHash,
@@ -36,6 +42,8 @@ export function createEmptySession(audioPath: string, audioHash: string): Sessio
 		transcript: "",
 		draft: "",
 		error: null,
+		source,
+		tingjiFileId,
 	};
 }
 
@@ -47,6 +55,7 @@ export function mergeSettings(raw: unknown): VerbatimSettings {
 	const source = asRecord(raw);
 	const xunfei = asRecord(source.xunfei);
 	const llm = asRecord(source.llm);
+	const tingji = asRecord(source.tingji);
 
 	return {
 		xunfei: {
@@ -64,6 +73,16 @@ export function mergeSettings(raw: unknown): VerbatimSettings {
 			baseUrl: readString(llm.baseUrl, DEFAULT_SETTINGS.llm.baseUrl),
 			apiKey: readString(llm.apiKey, DEFAULT_SETTINGS.llm.apiKey),
 			model: readString(llm.model, DEFAULT_SETTINGS.llm.model),
+		},
+		tingji: {
+			token: readString(tingji.token, DEFAULT_TINGJI_SETTINGS.token),
+			gatewayBaseUrl: readString(tingji.gatewayBaseUrl, DEFAULT_TINGJI_SETTINGS.gatewayBaseUrl),
+			requestTimeoutMs: readNumber(
+				tingji.requestTimeoutMs,
+				DEFAULT_TINGJI_SETTINGS.requestTimeoutMs
+			),
+			pollIntervalMs: readNumber(tingji.pollIntervalMs, DEFAULT_TINGJI_SETTINGS.pollIntervalMs),
+			pollTimeoutMs: readNumber(tingji.pollTimeoutMs, DEFAULT_TINGJI_SETTINGS.pollTimeoutMs),
 		},
 	};
 }
@@ -120,6 +139,8 @@ function normalizeSession(raw: unknown): Session | null {
 		transcript: readString(source.transcript, ""),
 		draft: readString(source.draft, ""),
 		error: readNullableString(source.error),
+		source: source.source === "tingji" ? "tingji" : "local",
+		tingjiFileId: readNullableString(source.tingjiFileId),
 	};
 }
 

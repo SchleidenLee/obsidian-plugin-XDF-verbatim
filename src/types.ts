@@ -1,4 +1,5 @@
 import type { TFile } from "obsidian";
+import type { TingjiSettings } from "./tingji";
 
 /**
  * 文档类型联合（中文旧名，供已写死中文文案的地方临时过渡）。
@@ -39,6 +40,9 @@ export type SessionState =
 	| "done"
 	| "error";
 
+/** 录音 / 转写稿来源：本地面板录音（讯飞）或东方听记导入 */
+export type SessionSource = "local" | "tingji";
+
 /** 持久化到 data.json 的转写会话（不含绑定关系） */
 export interface Session {
 	/** 音频在 vault 内的路径 */
@@ -53,6 +57,10 @@ export interface Session {
 	/** LLM 整理稿 */
 	draft: string;
 	error: string | null;
+	/** 音频来源；旧 data.json 缺省按 local */
+	source: SessionSource;
+	/** 东方听记 fileId；本地录音为 null */
+	tingjiFileId: string | null;
 }
 
 export interface TranscriptSegment {
@@ -114,6 +122,7 @@ export interface LlmSettings {
 export interface VerbatimSettings {
 	xunfei: XunfeiSettings;
 	llm: LlmSettings;
+	tingji: TingjiSettings;
 }
 
 export interface ChatMessage {
