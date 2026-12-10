@@ -21,12 +21,14 @@
   1. 老师在东方听记手动录音，云端自动转写（含发言人分离）
   2. 插件从听记拉音频文件，沿用现有绑定 + 播放器 + 首页链接逻辑放置
   3. 拉取发言人转写原文，落盘到该例会文件夹 `attachment/` 内，与录音文件同放
-  4. 整理不变：现有 `buildOrganizeMessages` + LLM 模板链路直接消费该转写稿
+  4. 首页「📂 本次会议文件」链接：音频与转写稿 md **各挂一条**（2026-12-11 老师拍板），与现有录音链接同等待遇
+  5. 整理不变：现有 `buildOrganizeMessages` + LLM 模板链路直接消费该转写稿
 - [ ] **选择音频 = 方案 A（老师拍板）**：面板提供听记列表选择 UI，调 `POST /audio/my-list`（`dataScope=mine`，默认最近 7 天），渲染 `title / createTime / durationText / audioProcessStatusText`，老师手动点选一条 → 记 `fileId`。标题一律取 `title`，不得用 `aiAudioTitle` 顶替。不做自动匹配（听记 title 与例会命名无契约，同日多会撞车且会静默绑错）。
 - [ ] **鉴权**：复用技能包内置通道凭证（appId=`note_tingji` + appSecret，HMAC-SHA1 网关加签，见 `references/xdf-tingji-skill/src/gateway-sign.js`）；用户侧只需老师在听记 Web「设置 → 连接 AI 工具」申请一次 Token 填进设置页，替代讯飞三 key 的填写负担。
 - [ ] **状态轮询**：`audioProcessStatus`（0 录音中 / 1 转写中 / 2 成功 / 3 失败）非 2 时面板显示"转写中"，支持手动刷新或轮询，2 之后才允许拉原文。
 - [ ] **拉取接口**：音频 `GET /audio/download/audio`（返回预签名 URL 再落盘）；转写原文 `POST /audio/transcription`（JSON，发言人结构待实测）或 `POST /audio/download/transcript --format markdown`（二进制）。两者均需 L2+ 权限。
 - [ ] **持久化口径（2026-12-11 老师拍板，统一落盘）**：听记来源与讯飞本地录音来源的转写稿一律落盘该例会文件夹 `attachment/`，与录音文件同放。原约定「不在 vault 生成中间文件、转写稿只存 data.json」废止，ARCHITECTURE 需同步改写；本地链路落盘时机/文件名随实施定。
+- [ ] **模块契约（2026-12-11 Architect 定）**：`src/tingji/` 四文件：`types.ts`（类型/常量/错误）+ `signing.ts`（纯函数加签，可单测）+ `client.ts`（TingjiClient，HttpAdapter/BinaryAdapter 注入）+ `index.ts`（唯一出口）；零 Obsidian 依赖、模块内不做文件 I/O，落盘由宿主 main.ts 决定，整目录可拷贝复用。
 - [ ] **实测结论（2026-12-11，真实录音 fileId=7cf16486ca4e465e85e32e12a8fbcb09，转写成功）**：
   - `/audio/transcription` 返回 `data.sentences[]`，字段：`sentenceId / speakerId / speakerName（"发言人1"）/ context（正文）/ orderNo / sentenceStartMs / sentenceEndMs / duration`；另有 `data.transcriptionUrl`（CDN 直链，不依赖）。落盘格式定稿：attachment/ 存**发言人 Markdown**（对照 download transcript 实测样式：`**发言人N**  mm:ss` + 空行 + 正文，标题取 title）。
   - 音频下载返回预签名 URL，产物为 **mp3**（`音频-{title}-{yyyyMMdd}.mp3`）——播放器写回与 `resolvePlayerLine` 需兼容 mp3，不能只认 webm。
@@ -35,7 +37,7 @@
   - 列表实测字段确认：`myPermission=5`、`sourceChannelText="东方听记PC端"`、`audioStatus=4`（转写成功后）。
 - [ ] **涉及文件**：`src/main.ts`、`src/panel/MeetingPanel.ts`、`src/settings.ts`（听记 Token）、`src/types.ts`；听记客户端做成**插件内独立模块 `src/tingji/`**（2026-12-11 老师拍板：零 Obsidian 依赖、整目录可拷贝复用，后续课堂反馈插件直接取用），对齐 `xunfei.ts` 的 HttpAdapter 注入模式；签名逻辑移植自技能包 `src/gateway-sign.js`。
 - [ ] **实测进展（2026-12-11）**：老师已提供 Token，经技能包 CLI 验证网关加签与鉴权有效（prod 环境）；但账号下暂无任何听记记录（老师尚未在 App 录过音），`/audio/transcription` 发言人结构实测需等老师录一条转写完成后补做。落盘格式先按「转写 JSON 原样留存 + 尽力渲染发言人 Markdown」实现，实测后定稿。
-- [ ] **验收**：面板列表可见最近听记 → 选中 → 转写中提示 → 转写完成后音频与转写稿落盘 attachment/、播放器与首页链接写入 → 整理走现有链路产出正常；讯飞本地录音链路回归不受影响。
+- [ ] **验收**：面板列表可见最近听记 → 选中 → 转写中提示 → 转写完成后音频与转写稿落盘 attachment/、正文播放器（mp3 可播）与首页 📂 音频+转写稿两条链接写入 → 整理走现有链路产出正常；讯飞本地录音链路回归不受影响。
 
 ### V11. 关闭再打开面板，恢复原工作状态且录音不中断
 
