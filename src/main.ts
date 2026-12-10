@@ -20,6 +20,8 @@ import {
 import {
 	buildSessionFileNamePlan,
 	buildTranscriptBaseName,
+	buildTranscriptBaseNameForAudio,
+	buildTranscriptPathForAudio,
 	findLatestSessionFilePair,
 	isOwnedAudioPath,
 	SESSION_AUDIO_FORMATS,
@@ -119,14 +121,9 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 			const transcript = session.transcript;
 			if (!transcript.trim()) return;
 
-			const audioName = lastPathSegment(session.audioPath);
-			const audioStem = audioName.replace(/\.[^.]+$/, "");
-			if (!audioStem) return;
+			const path = buildTranscriptPathForAudio(session.audioPath);
+			if (!path) return;
 
-			const slash = session.audioPath.lastIndexOf("/");
-			const dir = slash === -1 ? "" : session.audioPath.slice(0, slash);
-			const transcriptName = buildTranscriptBaseName(audioStem);
-			const path = dir ? `${dir}/${transcriptName}.md` : `${transcriptName}.md`;
 			const written = await writeTextFile(this.app, path, `${transcript.replace(/\s+$/, "")}\n`);
 			// md 新建/更新后确保正文链接存在（幂等；未绑定则跳过）
 			if (written) await this.ensureLocalTranscriptLink(session);
@@ -141,9 +138,9 @@ export default class VerbatimPlugin extends Plugin implements PanelHost, Setting
 		const binding = this.binding;
 		if (!binding) return;
 		try {
-			const audioStem = lastPathSegment(session.audioPath).replace(/\.[^.]+$/, "");
-			if (!audioStem) return;
-			await this.insertTranscriptLink(binding, `${buildTranscriptBaseName(audioStem)}.md`);
+			const transcriptBase = buildTranscriptBaseNameForAudio(session.audioPath);
+			if (!transcriptBase) return;
+			await this.insertTranscriptLink(binding, `${transcriptBase}.md`);
 		} catch (error) {
 			console.error("XDF Verbatim: 插入逐字稿链接失败", error);
 		}

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import {
 	buildSessionFileNamePlan,
 	buildTranscriptBaseName,
+	buildTranscriptBaseNameForAudio,
+	buildTranscriptPathForAudio,
 	findLatestSessionFilePair,
 	isOwnedAudioBasename,
 	isOwnedAudioPath,
@@ -72,6 +74,23 @@ test("命名计划按来源参数化：webm 无逐字稿，听记带逐字稿与
 		transcriptBaseName: null,
 	});
 	assert.equal(buildTranscriptBaseName("2026-12-11 教研笔记 1"), "2026-12-11 教研笔记 1 逐字稿");
+});
+
+test("从音频路径生成同目录逐字稿名（两源共用，不散落主流程）", () => {
+	assert.equal(
+		buildTranscriptBaseNameForAudio(`${DIR}/2026-12-11 教研笔记.mp3`),
+		"2026-12-11 教研笔记 逐字稿",
+	);
+	assert.equal(
+		buildTranscriptPathForAudio(`${DIR}/2026-12-11 教研笔记 1.webm`),
+		`${DIR}/2026-12-11 教研笔记 1 逐字稿.md`,
+	);
+	assert.equal(
+		buildTranscriptPathForAudio("2026-12-11 教研笔记.mp3"),
+		"2026-12-11 教研笔记 逐字稿.md",
+	);
+	assert.equal(buildTranscriptBaseNameForAudio(`${DIR}/`), null);
+	assert.equal(buildTranscriptPathForAudio(""), null);
 });
 
 test("mp3 识别与 webm 语义隔离", () => {

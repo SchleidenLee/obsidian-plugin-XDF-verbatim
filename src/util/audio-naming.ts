@@ -96,6 +96,31 @@ export function buildTranscriptBaseName(audioBaseName: string): string {
 	return `${audioBaseName} 逐字稿`;
 }
 
+/** 从音频路径（含目录）生成逐字稿基础名（不含扩展名）；无文件名返回 null */
+export function buildTranscriptBaseNameForAudio(audioPath: string): string | null {
+	const normalized = String(audioPath ?? "").replace(/\\/g, "/");
+	// 空路径或目录路径（以分隔符结尾）不是音频文件
+	if (!normalized || normalized.endsWith("/")) return null;
+	const name = normalized.split("/").filter((segment) => segment.length > 0).pop() ?? "";
+	const stem = name.replace(/\.[^.]+$/, "");
+	return stem ? buildTranscriptBaseName(stem) : null;
+}
+
+/**
+ * 从音频路径生成同目录逐字稿 md 路径（不触盘、不加重名序号）。
+ * 用于本地录音转写稿同步：同一条录音始终对应同一份 md。
+ */
+export function buildTranscriptPathForAudio(audioPath: string): string | null {
+	const base = buildTranscriptBaseNameForAudio(audioPath);
+	if (!base) return null;
+	const normalized = String(audioPath ?? "")
+		.replace(/\\/g, "/")
+		.replace(/^\/+|\/+$/g, "");
+	const slash = normalized.lastIndexOf("/");
+	const dir = slash === -1 ? "" : normalized.slice(0, slash);
+	return dir ? `${dir}/${base}.md` : `${base}.md`;
+}
+
 /** 听记 mp3 路径识别；仅认 mp3，webm 仍只由 isOwnedAudioPath 判定 */
 export function isOwnedMp3Path(audioPath: string, attachmentDir: string, displayName: string): boolean {
 	const dir = normalizeVaultPath(attachmentDir);
