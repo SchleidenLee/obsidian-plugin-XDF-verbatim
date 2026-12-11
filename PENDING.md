@@ -2,50 +2,28 @@
 
 > 待办清单。分区：**⚪ 待定**（方案未定）/ **🟡 已定待做**（方案已定，等动手）/ **🟢 进行中**。
 > 完成一项后：从本文件**删除**该条 → 在 [DEVLOG.md](./DEVLOG.md) 追加一行 → 现状变了就更新 [ARCHITECTURE.md](./ARCHITECTURE.md)。
-> 最近修订：2026-12-11（V16 已完成实现与自测，待验收）。
+> 最近修订：2026-12-11（V16/V16b 实机验收通过，条目删除，收尾记录见 DEVLOG；听记后续打磨登记 V17）。
 
 ---
 
 ## 🟢 进行中
 
-### V16. 接入东方听记：从听记拉取录音与发言人转写稿（2026-12-11 老师拍板方案 A）
-
-> **状态：V16 与 V16b 已实现（feat/tingji），待验收。** 2026-12-11 已完成 `src/tingji/` 模块、设置页、面板导入与 mp3/转写双落盘；V16b 已完成统一命名、正文逐字稿链接、重绑找回；两源同构：讯飞转写稿同落逐字稿（转写完成与防抖编辑同步），找回走同一参数化公共函数（接受可接受音频后缀集合）。68 项单测全过、WSL 构建通过、真实接口冒烟通过。QA 与测试库实机验收见本条「验收」。
-
-- [ ] **背景**：老师改在「东方听记」App 手动录音（云端自动转写、可区分发言人），本插件改为从听记拉取，不再承担录音/讯飞转写该来源的部分。科大讯飞链路保留不动，两条来源并存。技能包（只读 CLI，v1.0.3）已放 `references/xdf-tingji-skill/`，接口与签名算法以此为准。
-- [ ] **用户流程**：
-  1. 老师在东方听记手动录音，云端自动转写（含发言人分离）
-  2. 插件从听记拉音频文件，沿用现有绑定 + 播放器 + 首页链接逻辑放置
-  3. 拉取发言人转写原文，落盘到该例会文件夹 `attachment/` 内，与录音文件同放
-  4. 首页「📂 本次会议文件」链接：音频与转写稿 md **各挂一条**（2026-12-11 老师拍板），与现有录音链接同等待遇
-  5. 整理不变：现有 `buildOrganizeMessages` + LLM 模板链路直接消费该转写稿
-- [ ] **选择音频 = 方案 A（老师拍板）**：面板提供听记列表选择 UI，调 `POST /audio/my-list`（`dataScope=mine`，默认最近 7 天），渲染 `title / createTime / durationText / audioProcessStatusText`，老师手动点选一条 → 记 `fileId`。标题一律取 `title`，不得用 `aiAudioTitle` 顶替。不做自动匹配（听记 title 与例会命名无契约，同日多会撞车且会静默绑错）。
-- [ ] **鉴权**：复用技能包内置通道凭证（appId=`note_tingji` + appSecret，HMAC-SHA1 网关加签，见 `references/xdf-tingji-skill/src/gateway-sign.js`）；用户侧只需老师在听记 Web「设置 → 连接 AI 工具」申请一次 Token 填进设置页，替代讯飞三 key 的填写负担。
-- [ ] **状态轮询**：`audioProcessStatus`（0 录音中 / 1 转写中 / 2 成功 / 3 失败）非 2 时面板显示"转写中"，支持手动刷新或轮询，2 之后才允许拉原文。
-- [ ] **拉取接口**：音频 `GET /audio/download/audio`（返回预签名 URL 再落盘）；转写原文 `POST /audio/transcription`（JSON，发言人结构待实测）或 `POST /audio/download/transcript --format markdown`（二进制）。两者均需 L2+ 权限。
-- [ ] **持久化口径（2026-12-11 老师拍板，统一落盘）**：听记来源与讯飞本地录音来源的转写稿一律落盘该例会文件夹 `attachment/`，与录音文件同放。原约定「不在 vault 生成中间文件、转写稿只存 data.json」废止，ARCHITECTURE 需同步改写；本地链路落盘时机/文件名随实施定。
-- [ ] **模块契约（2026-12-11 Architect 定）**：`src/tingji/` 四文件：`types.ts`（类型/常量/错误）+ `signing.ts`（纯函数加签，可单测）+ `client.ts`（TingjiClient，HttpAdapter/BinaryAdapter 注入）+ `index.ts`（唯一出口）；零 Obsidian 依赖、模块内不做文件 I/O，落盘由宿主 main.ts 决定，整目录可拷贝复用。
-- [ ] **实测结论（2026-12-11，真实录音 fileId=7cf16486ca4e465e85e32e12a8fbcb09，转写成功）**：
-  - `/audio/transcription` 返回 `data.sentences[]`，字段：`sentenceId / speakerId / speakerName（"发言人1"）/ context（正文）/ orderNo / sentenceStartMs / sentenceEndMs / duration`；另有 `data.transcriptionUrl`（CDN 直链，不依赖）。落盘格式定稿：attachment/ 存**发言人 Markdown**（对照 download transcript 实测样式：`**发言人N**  mm:ss` + 空行 + 正文，标题取 title）。
-  - 音频下载返回预签名 URL，产物为 **mp3**（`音频-{title}-{yyyyMMdd}.mp3`）——播放器写回与 `resolvePlayerLine` 需兼容 mp3，不能只认 webm。
-  - `POST /audio/download/transcript --format markdown` 可用（二进制直下），与 JSON 渲染二选一由实现定，落盘内容一致。
-  - **坑**：技能包 CLI 的默认日期窗用 `toISOString()`（UTC）计算，北京时间当天早间录音会被排除在"最近 N 天"之外（实测无日期返 0、显式当天日期返 1）。插件侧日期窗必须按**本地日期**计算，不得照抄 CLI 该逻辑。
-  - 列表实测字段确认：`myPermission=5`、`sourceChannelText="东方听记PC端"`、`audioStatus=4`（转写成功后）。
-- [ ] **涉及文件**：`src/main.ts`、`src/panel/MeetingPanel.ts`、`src/settings.ts`（听记 Token）、`src/types.ts`；听记客户端做成**插件内独立模块 `src/tingji/`**（2026-12-11 老师拍板：零 Obsidian 依赖、整目录可拷贝复用，后续课堂反馈插件直接取用），对齐 `xunfei.ts` 的 HttpAdapter 注入模式；签名逻辑移植自技能包 `src/gateway-sign.js`。
-- [ ] **实测进展（2026-12-11）**：老师已提供 Token，经技能包 CLI 验证网关加签与鉴权有效（prod 环境）；但账号下暂无任何听记记录（老师尚未在 App 录过音），`/audio/transcription` 发言人结构实测需等老师录一条转写完成后补做。落盘格式先按「转写 JSON 原样留存 + 尽力渲染发言人 Markdown」实现，实测后定稿。
-- [ ] **V16b 实机验收反馈补充（2026-12-11 老师拍板，纳入本轮验收门槛）**：
-  1. **统一命名**：听记导入的文件不再用服务端原名/hash 名，改与本地录音同一套约定（displayName=会议记录/教研笔记）：音频 `yyyy-MM-dd {displayName}.mp3`、逐字稿 `yyyy-MM-dd {displayName} 逐字稿.md`、原始 JSON `yyyy-MM-dd {displayName} 逐字稿.json`；重名沿用 uniquePath 空格序号规则。
-  2. **正文逐字稿链接**：导入后在**绑定页面**（会议记录页或教研笔记页，谁绑定进谁）播放器旁写入指向**该页自己逐字稿**的链接（如 `- [[2026-12-11 教研笔记 逐字稿.md|📝 转写逐字稿]]`）；首页 📂 两条链接保留不变。
-  3. **重绑找回**：解除绑定→重新绑定同一页面时，按上述命名扫描 attachment/，找回音频+逐字稿对，恢复 session（transcript 回填、state=transcribed、source 按来源）并显示在面板，可直接整理；正文播放器/链接判重不重复插。两源统一，见第 5 点。
-  4. 涉及：`src/util/audio-naming.ts`（扩展 mp3/逐字稿命名识别，保留 webm 语义）、`src/main.ts`（selectTingji 落盘命名、正文链接写入、restoreSessionFromBinding）、`src/util/vault.ts`（按既有工具复用）。验收追加：解绑重绑后逐字稿在面板回显；两个页面各挂各的逐字稿链接。
-  5. **两源同构落盘（2026-12-11 老师拍板，替代此前"讯飞本轮不接线"方案）**：讯飞本地录音的转写稿同样落盘 `yyyy-MM-dd {displayName} 逐字稿.md`（与听记同一命名、同一公共函数）。时机：转写完成即写；面板编辑转写稿后的防抖保存同步更新同一文件。找回逻辑两源走**同一个参数化公共函数**（输入=目录+页面名+可接受音频后缀集合，找最新"音频+逐字稿"对；逐字稿缺失时降级为仅找回音频，兼容历史无落盘文件的旧数据）。讯飞原有 webm 找回对旧数据保持等价（有 md 用 md 回填、无 md 仍只回音频），不得弄坏。
-  6. 由此 V17 仅剩旧数据边界打磨等收尾，命名/落盘/找回主体结构在 V16b 一次到位。
-- [ ] **验收**：面板列表可见最近听记 → 选中 → 转写中提示 → 转写完成后音频与转写稿落盘 attachment/、正文播放器（mp3 可播）与首页 📂 音频+转写稿两条链接写入 → 整理走现有链路产出正常；讯飞本地录音链路回归不受影响。
-
+暂无。V16（接入东方听记）与 V16b（统一命名 / 正文逐字稿链接 / 重绑找回 / 两源同构落盘）已于 2026-12-11 老师实机验收通过，条目删除，记录见 [DEVLOG.md](./DEVLOG.md)。
 
 ---
 
 ## 🟡 已定待做
+
+### V17. 听记接入后续打磨（2026-12-11 验收后登记，均为非阻塞项，不排期不催动）
+
+- [ ] **背景**：V16/V16b 主体（独立 `src/tingji/` 模块、面板导入、统一命名、正文 📝 逐字稿链接、两源同构落盘、参数化统一找回）已一次到位；以下为验收过程中确认过的边界与顺手优化，留待后续单独拍板。
+- [ ] **候选项**：
+  1. **轮询取消 / AbortSignal**：听记转写轮询与讯飞上传等待目前均不可中断，随 V11 / V12 一并解决（听记侧接线点 `pollUntilReady` 已预留 `signal?` 参数）。
+  2. **同页双播放器 / 重复导入双链接**：同一页面重复导入或叠录音时可能出现两个播放器、重复 📂/📝 链接，与 V10（一页多音频）同源，V10 落地时一并处理。
+  3. **讯飞清空转写稿后旧逐字稿 md 不清理**：面板编辑清空转写稿并保存后，attachment/ 里旧 md 文件仍在，重绑会找回空稿。属旧数据边界，量小可先手工删文件。
+  4. **听记面板编辑是否回写 md**：当前策略（`transcript-sync.ts` 策略表）＝讯飞保存时同步覆盖 md、听记不回写（保发言人格式）。老师如改口径，只需在策略表把 tingji 的 `syncOnSave` 改 true 并确认回写格式。
+  5. **m4a 后缀未入默认找回集合**：`SESSION_AUDIO_FORMATS` 目前只含 webm→local、mp3→tingji；若听记以后出 m4a，加一行即可。
+- [ ] **涉及文件**：按候选项不同，预计 `src/main.ts`、`src/util/transcript-sync.ts`、`src/util/audio-naming.ts`、`src/panel/MeetingPanel.ts`。
 
 ### V11. 关闭再打开面板，恢复原工作状态且录音不中断
 
@@ -163,7 +141,7 @@
 
 ## ⚪ 待定
 
-暂无。面板状态恢复与本地中断转写已移至上方 V11 / V12。Base 新建记录保留编号加一及已有记录不覆盖的现状，不增加同日限制，不列为改造待办（2026-11-07 用户确认）。
+暂无。面板状态恢复与本地中断转写已移至上方 V11 / V12。Base 新建记录保留编号加一及已有记录不覆盖的现状，不增加同日限制，不列为改造待办（2026-11-07 用户确认）。V16/V16b 听记接入相关边界已归入上方 V17。
 
 ---
 
